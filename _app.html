@@ -24,14 +24,18 @@
   button.primary { background:var(--acc); color:#fff; border:none; padding:10px 18px; border-radius:8px; cursor:pointer; }
   button.primary:disabled { opacity:.5; cursor:not-allowed; }
   button.ghost { background:transparent; color:var(--fg); border:1px solid var(--bd); padding:9px 16px; border-radius:8px; cursor:pointer; }
+  button.ghost:disabled { opacity:.5; cursor:not-allowed; }
   canvas.qr { image-rendering:pixelated; background:#fff; border-radius:8px; max-width:100%; height:auto; }
   .qrwrap { display:flex; justify-content:center; align-items:center; min-height:240px; }
   video { width:100%; max-width:480px; border-radius:8px; background:#000; }
   .stat { font-variant-numeric:tabular-nums; font-size:14px; color:var(--mut); }
   .stat b { color:var(--fg); }
   .grid { display:grid; gap:2px; margin-top:10px; }
-  .cell { width:100%; aspect-ratio:1; background:#3a3f4b; border-radius:1px; }
+  .cell { width:100%; aspect-ratio:1; background:#3a3f4b; border:0; padding:0; border-radius:1px; display:block; }
   .cell.got { background:var(--ok); }
+  .cell.current { background:var(--ok); outline:2px solid #dfffe9; outline-offset:1px; }
+  .cell.clickable { cursor:pointer; }
+  .cell.clickable:hover { filter:brightness(1.25); }
   .hint { font-size:12px; color:var(--mut); line-height:1.6; }
   .hidden { display:none !important; }
   .badge { display:inline-block; padding:2px 8px; border-radius:6px; font-size:12px; background:#2a2e38; }
@@ -85,15 +89,29 @@
           <label>同一QRの連続表示: <span class="val" id="repeatVal">2</span> 回</label>
           <input type="range" id="repeatRange" min="1" max="5" step="1" value="2">
 
+          <label>表示モード</label>
+          <select id="sendModeSel">
+            <option value="auto" selected>自動で切替</option>
+            <option value="manual">手動で切替</option>
+          </select>
+
           <div style="margin-top:14px" class="row">
-            <button class="primary" id="startBtn" disabled>▶ 送信開始（ループ表示）</button>
+            <button class="primary" id="startBtn" disabled>▶ 表示開始</button>
             <button class="ghost hidden" id="stopBtn">■ 停止</button>
+          </div>
+          <div style="margin-top:10px" class="row">
+            <button class="ghost" id="prevFrameBtn" disabled>← 前へ</button>
+            <button class="ghost" id="nextFrameBtn" disabled>次へ →</button>
+            <button class="ghost" id="manifestBtn" disabled>マニフェスト</button>
           </div>
           <div id="sendStat" class="stat" style="margin-top:10px"></div>
         </div>
         <div class="col">
           <div class="qrwrap"><canvas id="qrCanvas" class="qr" width="240" height="240"></canvas></div>
           <div class="hint" id="frameLabel" style="text-align:center"></div>
+          <label>送信チャンク位置（緑=現在表示中 / クリックで表示）</label>
+          <div id="sendGrid" class="grid"></div>
+          <div id="sendGridMeta" class="hint" style="margin-top:10px"></div>
         </div>
       </div>
       <p class="hint">送信側はネットワーク不要。受信側PCのWebカメラでこの画面のQRを撮影してください。途中で取りこぼしても、ループ表示が周回するうちに全チャンクが揃います。</p>
@@ -243,10 +261,15 @@ const chunkRange=document.getElementById('chunkRange'), chunkVal=document.getEle
 const intvRange=document.getElementById('intvRange'), intvVal=document.getElementById('intvVal');
 const eclSel=document.getElementById('eclSel'), startBtn=document.getElementById('startBtn'), stopBtn=document.getElementById('stopBtn');
 const repeatRange=document.getElementById('repeatRange'), repeatVal=document.getElementById('repeatVal');
+const sendModeSel=document.getElementById('sendModeSel');
+const prevFrameBtn=document.getElementById('prevFrameBtn'), nextFrameBtn=document.getElementById('nextFrameBtn'), manifestBtn=document.getElementById('manifestBtn');
 const qrCanvas=document.getElementById('qrCanvas'), frameLabel=document.getElementById('frameLabel'), sendStat=document.getElementById('sendStat');
+const sendGrid=document.getElementById('sendGrid'), sendGridMeta=document.getElementById('sendGridMeta');
 
 let fileBytes=null, fileName="", fileHashHex="", fileId=0;
 let sendTimer=null;
+let sendSession=null;
+let sendActive=false;
 let applyingPreset=false;
 
 const PRESETS = {
@@ -268,13 +291,31 @@ function applyPreset(name){
   eclSel.value=p.ecl;
   repeatRange.value=p.repeat; repeatVal.textContent=String(p.repeat);
   applyingPreset=false;
+  clearStaleSendSession();
 }
 
 presetSel.onchange=function(){ applyPreset(presetSel.value); };
-chunkRange.oninput=function(){ chunkVal.textContent=chunkRange.value; markCustomPreset(); };
-intvRange.oninput=function(){ intvVal.textContent=intvRange.value; markCustomPreset(); };
-eclSel.onchange=markCustomPreset;
-repeatRange.oninput=function(){ repeatVal.textContent=repeatRange.value; markCustomPreset(); };
+function clearStaleSendSession(){
+  if(sendSession && !fileInput.disabled){
+    clearSendGrid();
+    startBtn.disabled=!fileBytes;
+  }
+}
+
+chunkRange.oninput=function(){ chunkVal.textContent=chunkRange.value; markCustomPreset(); clearStaleSendSession(); };
+intvRange.oninput=function(){ intvVal.textContent=intvRange.value; markCustomPreset(); clearStaleSendSession(); };
+eclSel.onchange=function(){ markCustomPreset(); clearStaleSendSession(); };
+repeatRange.oninput=function(){ repeatVal.textContent=repeatRange.value; markCustomPreset(); clearStaleSendSession(); };
+sendModeSel.onchange=function(){
+  if(sendSession){
+    sendSession.mode=sendModeSel.value;
+    if(sendActive && sendSession.mode==='auto'){
+      scheduleAutoSend();
+    } else if(sendTimer){
+      clearTimeout(sendTimer); sendTimer=null;
+    }
+  }
+};
 
 function showFileMeta(name, size, hashHex){
   fileMeta.replaceChildren();
@@ -295,6 +336,8 @@ function showFileMeta(name, size, hashHex){
 
 fileInput.onchange=async function(){
   const f=fileInput.files[0]; if(!f){ return; }
+  stopSend();
+  clearSendGrid();
   if(f.size > MAX_FILE_SIZE){
     fileMeta.textContent = 'ファイルサイズが上限（' + (MAX_FILE_SIZE/1024/1024).toFixed(0) + ' MB）を超えています。';
     startBtn.disabled = true;
@@ -333,65 +376,217 @@ function buildFrames(){
   return {manifest, frames, total, chunkSize};
 }
 
+function buildPlaylist(manifest, frames){
+  const playlist=[]; const EVERY=12;
+  playlist.push({m:true, payload:manifest});
+  for(let i=0;i<frames.length;i++){
+    playlist.push({m:false, idx:i, payload:frames[i]});
+    if((i+1)%EVERY===0) playlist.push({m:true,payload:manifest});
+  }
+  return playlist;
+}
+
+function clearSendGrid(){
+  sendGrid.replaceChildren();
+  sendGridMeta.textContent='';
+  frameLabel.textContent='';
+  sendStat.textContent='';
+  sendSession=null;
+  setManualControlsEnabled(false);
+}
+
+function setSendSettingsDisabled(disabled){
+  fileInput.disabled=disabled;
+  presetSel.disabled=disabled;
+  chunkRange.disabled=disabled;
+  intvRange.disabled=disabled;
+  eclSel.disabled=disabled;
+  repeatRange.disabled=disabled;
+  sendModeSel.disabled=disabled;
+}
+
+function setManualControlsEnabled(enabled){
+  prevFrameBtn.disabled=!enabled;
+  nextFrameBtn.disabled=!enabled;
+  manifestBtn.disabled=!enabled;
+}
+
+function setupSendGrid(total){
+  sendGrid.replaceChildren();
+  const cols=Math.ceil(Math.sqrt(total*1.6));
+  sendGrid.style.gridTemplateColumns='repeat(' + Math.min(cols,40) + ', 1fr)';
+  for(let i=0;i<total;i++){
+    const d=document.createElement('button');
+    d.type='button';
+    d.className='cell clickable';
+    d.id='sc'+i;
+    d.title='チャンク ' + (i+1);
+    d.onclick=function(){ showSendChunk(i); };
+    sendGrid.appendChild(d);
+  }
+}
+
+function updateSendGridCurrent(idx){
+  sendGrid.querySelectorAll('.current').forEach(function(el){ el.classList.remove('current'); });
+  if(idx!==null && idx!==undefined){
+    const cell=document.getElementById('sc'+idx);
+    if(cell) cell.classList.add('current');
+  }
+}
+
+function createSendSession(){
+  const framesData=buildFrames();
+  const playlist=buildPlaylist(framesData.manifest, framesData.frames);
+  const chunkToPlaylistIndex=new Map();
+  playlist.forEach(function(item, i){
+    if(!item.m && !chunkToPlaylistIndex.has(item.idx)) chunkToPlaylistIndex.set(item.idx, i);
+  });
+  sendSession={
+    manifest:framesData.manifest,
+    frames:framesData.frames,
+    total:framesData.total,
+    chunkSize:framesData.chunkSize,
+    playlist:playlist,
+    chunkToPlaylistIndex:chunkToPlaylistIndex,
+    ecl:eclSel.value,
+    intv:parseInt(intvRange.value,10),
+    repeat:parseInt(repeatRange.value,10),
+    mode:sendModeSel.value,
+    p:0,
+    pass:0,
+    repeatPos:0
+  };
+  setupSendGrid(sendSession.total);
+  sendGridMeta.textContent='全 ' + sendSession.total + ' チャンク。セルをクリックすると対応するQRを表示します。';
+  return sendSession;
+}
+
 const QR_MARGIN = 4; // QRコード標準の4モジュールのクワイエットゾーン
 
 startBtn.onclick=function(){
   if(!fileBytes) return;
-  let framesData;
-  try { framesData=buildFrames(); }
+  let session;
+  try { session=createSendSession(); }
   catch(e){ sendStat.textContent='⚠ ' + e.message; return; }
-  const {manifest, frames, total, chunkSize}=framesData;
-  const ecl=eclSel.value, intv=parseInt(intvRange.value,10);
-  const repeat=parseInt(repeatRange.value,10);
-  const playlist=[]; const EVERY=12;
-  playlist.push({m:true, payload:manifest});
-  for(let i=0;i<frames.length;i++){ playlist.push({m:false, idx:i, payload:frames[i]}); if((i+1)%EVERY===0) playlist.push({m:true,payload:manifest}); }
   startBtn.disabled=true; stopBtn.classList.remove('hidden');
-  fileInput.disabled=true; presetSel.disabled=true; chunkRange.disabled=true; intvRange.disabled=true; eclSel.disabled=true; repeatRange.disabled=true;
-  let p=0, pass=0, repeatPos=0;
-  function tick(){
-    const item=playlist[p];
-    let modCount=0, err=null;
-    try { modCount=makeQRCanvas(item.payload, ecl, qrCanvas, QR_MARGIN); }
-    catch(e){ err=e; }
-    if(err){
-      frameLabel.textContent='⚠ チャンクが大きすぎてQRに収まりません。チャンクサイズを下げてください。';
-      stopSend(); return;
-    }
-    const repeatLabel = repeat > 1 ? ' ・ 表示 ' + (repeatPos + 1) + '/' + repeat : '';
-    frameLabel.textContent = item.m
-      ? 'マニフェスト（version≈' + Math.round((modCount-17)/4) + ' / ' + modCount + 'x' + modCount + '）' + repeatLabel
-      : 'チャンク ' + (item.idx+1) + ' / ' + total + '（' + modCount + 'x' + modCount + '）' + repeatLabel;
-    const onePassSec = playlist.length * intv * repeat / 1000;
-    sendStat.replaceChildren(
-      document.createTextNode('全 '),
-      Object.assign(document.createElement('b'), {textContent: String(total)}),
-      document.createTextNode(' チャンク・'),
-      Object.assign(document.createElement('b'), {textContent: String(chunkSize)}),
-      document.createTextNode(' B/枚 ・ 連続表示 '),
-      Object.assign(document.createElement('b'), {textContent: String(repeat)}),
-      document.createTextNode(' 回 ・ 周回 '),
-      Object.assign(document.createElement('b'), {textContent: String(pass)}),
-      document.createTextNode(' ・ 1周 ≈ '),
-      Object.assign(document.createElement('b'), {textContent: onePassSec.toFixed(1)}),
-      document.createTextNode(' 秒')
-    );
-    repeatPos++;
-    if(repeatPos>=repeat){
-      repeatPos=0;
-      p++;
-      if(p>=playlist.length){ p=0; pass++; }
-    }
-    sendTimer=setTimeout(tick, intv);
+  sendActive=true;
+  setSendSettingsDisabled(true);
+  setManualControlsEnabled(true);
+  renderSendCurrent();
+  if(session.mode==='auto'){
+    advanceAutoSend();
+    scheduleAutoSend();
   }
-  tick();
 };
 stopBtn.onclick=stopSend;
 function stopSend(){
   if(sendTimer){ clearTimeout(sendTimer); sendTimer=null; }
+  sendActive=false;
   stopBtn.classList.add('hidden'); startBtn.disabled=!fileBytes;
-  fileInput.disabled=false; presetSel.disabled=false; chunkRange.disabled=false; intvRange.disabled=false; eclSel.disabled=false; repeatRange.disabled=false;
+  setSendSettingsDisabled(false);
+  setManualControlsEnabled(!!sendSession);
 }
+
+function renderSendCurrent(){
+  if(!sendSession) return;
+  const item=sendSession.playlist[sendSession.p];
+  let modCount=0, err=null;
+  try { modCount=makeQRCanvas(item.payload, sendSession.ecl, qrCanvas, QR_MARGIN); }
+  catch(e){ err=e; }
+  if(err){
+    frameLabel.textContent='⚠ チャンクが大きすぎてQRに収まりません。チャンクサイズを下げてください。';
+    stopSend(); return;
+  }
+  const repeatLabel = sendSession.mode==='auto' && sendSession.repeat > 1
+    ? ' ・ 表示 ' + (sendSession.repeatPos + 1) + '/' + sendSession.repeat
+    : '';
+  frameLabel.textContent = item.m
+    ? 'マニフェスト（version≈' + Math.round((modCount-17)/4) + ' / ' + modCount + 'x' + modCount + '）' + repeatLabel
+    : 'チャンク ' + (item.idx+1) + ' / ' + sendSession.total + '（' + modCount + 'x' + modCount + '）' + repeatLabel;
+  updateSendGridCurrent(item.m ? null : item.idx);
+  const onePassSec = sendSession.playlist.length * sendSession.intv * sendSession.repeat / 1000;
+  sendStat.replaceChildren(
+    document.createTextNode('全 '),
+    Object.assign(document.createElement('b'), {textContent: String(sendSession.total)}),
+    document.createTextNode(' チャンク・'),
+    Object.assign(document.createElement('b'), {textContent: String(sendSession.chunkSize)}),
+    document.createTextNode(' B/枚 ・ '),
+    Object.assign(document.createElement('b'), {textContent: sendSession.mode==='auto' ? '自動' : '手動'}),
+    document.createTextNode(' ・ 連続表示 '),
+    Object.assign(document.createElement('b'), {textContent: String(sendSession.repeat)}),
+    document.createTextNode(' 回 ・ 周回 '),
+    Object.assign(document.createElement('b'), {textContent: String(sendSession.pass)}),
+    document.createTextNode(' ・ 1周 ≈ '),
+    Object.assign(document.createElement('b'), {textContent: onePassSec.toFixed(1)}),
+    document.createTextNode(' 秒')
+  );
+}
+
+function advanceAutoSend(){
+  if(!sendSession) return;
+  sendSession.repeatPos++;
+  if(sendSession.repeatPos>=sendSession.repeat){
+    sendSession.repeatPos=0;
+    moveSendPlaylist(1);
+  }
+}
+
+function moveSendPlaylist(delta){
+  if(!sendSession) return;
+  const len=sendSession.playlist.length;
+  const before=sendSession.p;
+  sendSession.p=(sendSession.p + delta + len) % len;
+  if(delta>0 && before>sendSession.p) sendSession.pass++;
+  if(delta<0 && before<sendSession.p && sendSession.pass>0) sendSession.pass--;
+  sendSession.repeatPos=0;
+}
+
+function scheduleAutoSend(){
+  if(sendTimer){ clearTimeout(sendTimer); sendTimer=null; }
+  if(!sendSession || !sendActive || sendSession.mode!=='auto') return;
+  sendTimer=setTimeout(function(){
+    renderSendCurrent();
+    advanceAutoSend();
+    scheduleAutoSend();
+  }, sendSession.intv);
+}
+
+function switchToManualDisplay(){
+  if(!sendSession) return;
+  sendSession.mode='manual';
+  sendModeSel.value='manual';
+  if(sendTimer){ clearTimeout(sendTimer); sendTimer=null; }
+}
+
+function showSendChunk(idx){
+  if(!sendSession) return;
+  const p=sendSession.chunkToPlaylistIndex.get(idx);
+  if(p===undefined) return;
+  switchToManualDisplay();
+  sendSession.p=p;
+  sendSession.repeatPos=0;
+  renderSendCurrent();
+}
+
+prevFrameBtn.onclick=function(){
+  if(!sendSession) return;
+  switchToManualDisplay();
+  moveSendPlaylist(-1);
+  renderSendCurrent();
+};
+nextFrameBtn.onclick=function(){
+  if(!sendSession) return;
+  switchToManualDisplay();
+  moveSendPlaylist(1);
+  renderSendCurrent();
+};
+manifestBtn.onclick=function(){
+  if(!sendSession) return;
+  switchToManualDisplay();
+  sendSession.p=0;
+  sendSession.repeatPos=0;
+  renderSendCurrent();
+};
 
 //======================================================
 // RECEIVER
