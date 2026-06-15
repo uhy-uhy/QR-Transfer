@@ -1,0 +1,679 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>QR ファイル転送 (オフライン)</title>
+<style>
+  :root { --bg:#0f1115; --panel:#1a1d24; --fg:#e7e9ee; --mut:#9aa0ab; --acc:#4f8cff; --ok:#37c172; --bad:#e0556e; --bd:#2a2e38; }
+  * { box-sizing:border-box; }
+  body { margin:0; font-family:system-ui,"Segoe UI","Hiragino Sans","Noto Sans JP",sans-serif; background:var(--bg); color:var(--fg); }
+  header { padding:14px 18px; border-bottom:1px solid var(--bd); display:flex; align-items:center; gap:14px; flex-wrap:wrap; }
+  header h1 { font-size:16px; margin:0; font-weight:600; }
+  .tabs { display:flex; gap:6px; margin-left:auto; }
+  .tab { background:var(--panel); border:1px solid var(--bd); color:var(--fg); padding:7px 16px; border-radius:8px; cursor:pointer; font-size:14px; }
+  .tab.active { background:var(--acc); border-color:var(--acc); color:#fff; }
+  main { padding:18px; max-width:1000px; margin:0 auto; }
+  .panel { background:var(--panel); border:1px solid var(--bd); border-radius:12px; padding:16px; margin-bottom:16px; }
+  .row { display:flex; gap:16px; flex-wrap:wrap; align-items:center; }
+  .col { flex:1 1 320px; min-width:280px; }
+  label { font-size:13px; color:var(--mut); display:block; margin:10px 0 4px; }
+  input[type=file] { width:100%; color:var(--fg); }
+  input[type=range] { width:100%; }
+  select, button { font-size:14px; }
+  button.primary { background:var(--acc); color:#fff; border:none; padding:10px 18px; border-radius:8px; cursor:pointer; }
+  button.primary:disabled { opacity:.5; cursor:not-allowed; }
+  button.ghost { background:transparent; color:var(--fg); border:1px solid var(--bd); padding:9px 16px; border-radius:8px; cursor:pointer; }
+  canvas.qr { image-rendering:pixelated; background:#fff; border-radius:8px; max-width:100%; height:auto; }
+  .qrwrap { display:flex; justify-content:center; align-items:center; min-height:240px; }
+  video { width:100%; max-width:480px; border-radius:8px; background:#000; }
+  .stat { font-variant-numeric:tabular-nums; font-size:14px; color:var(--mut); }
+  .stat b { color:var(--fg); }
+  .grid { display:grid; gap:2px; margin-top:10px; }
+  .cell { width:100%; aspect-ratio:1; background:#3a3f4b; border-radius:1px; }
+  .cell.got { background:var(--ok); }
+  .hint { font-size:12px; color:var(--mut); line-height:1.6; }
+  .hidden { display:none !important; }
+  .badge { display:inline-block; padding:2px 8px; border-radius:6px; font-size:12px; background:#2a2e38; }
+  .ok { color:var(--ok); } .bad { color:var(--bad); }
+  a.dl { display:inline-block; margin-top:10px; background:var(--ok); color:#03240f; padding:10px 18px; border-radius:8px; text-decoration:none; font-weight:600; }
+  .val { display:inline-block; min-width:42px; text-align:right; color:var(--fg); }
+</style>
+</head>
+<body>
+<header>
+  <h1>📷 QR ファイル転送 <span class="badge">オフライン / ネットワーク不要</span></h1>
+  <div class="tabs">
+    <button class="tab active" id="tabSend">送信（QR表示）</button>
+    <button class="tab" id="tabRecv">受信（カメラ読取）</button>
+  </div>
+</header>
+<main>
+
+  <!-- ===================== SEND ===================== -->
+  <section id="sendView">
+    <div class="panel">
+      <div class="row">
+        <div class="col">
+          <label>送信するファイル（数KB～数百KB推奨）</label>
+          <input type="file" id="fileInput">
+          <div id="fileMeta" class="hint" style="margin-top:8px"></div>
+
+          <label>プリセット</label>
+          <select id="presetSel">
+            <option value="custom">カスタム</option>
+            <option value="stable">安定優先</option>
+            <option value="standard" selected>標準</option>
+            <option value="fast">速度優先</option>
+          </select>
+
+          <label>チャンクサイズ: <span class="val" id="chunkVal">400</span> バイト/枚
+            <span class="hint">（小さいほどQRが読み取りやすいが枚数が増える）</span></label>
+          <input type="range" id="chunkRange" min="200" max="1800" step="50" value="400">
+
+          <label>表示間隔: <span class="val" id="intvVal">500</span> ms/枚</label>
+          <input type="range" id="intvRange" min="60" max="1000" step="10" value="500">
+
+          <label>誤り訂正レベル</label>
+          <select id="eclSel">
+            <option value="L">L（低・容量大）</option>
+            <option value="M">M（標準）</option>
+            <option value="Q" selected>Q（高・推奨）</option>
+            <option value="H">H（最高・読取に強い）</option>
+          </select>
+
+          <label>同一QRの連続表示: <span class="val" id="repeatVal">2</span> 回</label>
+          <input type="range" id="repeatRange" min="1" max="5" step="1" value="2">
+
+          <div style="margin-top:14px" class="row">
+            <button class="primary" id="startBtn" disabled>▶ 送信開始（ループ表示）</button>
+            <button class="ghost hidden" id="stopBtn">■ 停止</button>
+          </div>
+          <div id="sendStat" class="stat" style="margin-top:10px"></div>
+        </div>
+        <div class="col">
+          <div class="qrwrap"><canvas id="qrCanvas" class="qr" width="240" height="240"></canvas></div>
+          <div class="hint" id="frameLabel" style="text-align:center"></div>
+        </div>
+      </div>
+      <p class="hint">送信側はネットワーク不要。受信側PCのWebカメラでこの画面のQRを撮影してください。途中で取りこぼしても、ループ表示が周回するうちに全チャンクが揃います。</p>
+      <p class="hint">読み取りがまばらな場合は、まず「安定優先」プリセットを使用してください。それでも不安定な場合は、送信側画面を大きく表示し、反射を避け、受信側カメラのピントを合わせてください。</p>
+    </div>
+  </section>
+
+  <!-- ===================== RECEIVE ===================== -->
+  <section id="recvView" class="hidden">
+    <div class="panel">
+      <div class="row">
+        <div class="col">
+          <label>カメラ</label>
+          <select id="camSel"></select>
+          <label>解析解像度</label>
+          <select id="scanSizeSel">
+            <option value="native">カメラ解像度のまま</option>
+            <option value="720">幅720px相当に縮小</option>
+            <option value="640" selected>幅640px相当に縮小（推奨）</option>
+            <option value="480">幅480px相当に縮小（軽量）</option>
+          </select>
+          <div style="margin-top:12px" class="row">
+            <button class="primary" id="camStart">▶ カメラ起動 / 読取開始</button>
+            <button class="ghost hidden" id="camStop">■ 停止</button>
+          </div>
+          <video id="video" playsinline muted></video>
+          <div id="recvStat" class="stat" style="margin-top:10px">マニフェスト待機中…</div>
+          <div id="scanStat" class="hint" style="margin-top:6px"></div>
+          <div id="dlArea"></div>
+        </div>
+        <div class="col">
+          <label>受信進捗（緑=受信済み）</label>
+          <div id="grid" class="grid"></div>
+          <div id="recvMeta" class="hint" style="margin-top:10px"></div>
+        </div>
+      </div>
+      <p class="hint">カメラ利用には secure context が必要です。<code>file://</code> でカメラが起動しない場合は、このフォルダで <code>python -m http.server</code> を実行し <code>http://localhost:8000/qr-transfer.html</code> を開いてください。</p>
+      <p class="hint">緑の点灯がまばらでも異常ではありません。未受信チャンクは送信側の周回で回収されます。ただし何周しても進まない場合は、チャンクサイズを下げるか、同一QRの連続表示回数を増やしてください。</p>
+    </div>
+  </section>
+
+</main>
+
+<!-- vendored libraries (inlined by build step) -->
+<script>/*INLINE:qrcode*/</script>
+<script>/*INLINE:jsQR*/</script>
+
+<script>
+"use strict";
+//==================== shared helpers ====================
+const MAGIC0 = 0x51, MAGIC1 = 0x54; // 'Q','T'
+const TYPE_MANIFEST = 0, TYPE_DATA = 1;
+
+// Protocol limits (送受信共通)
+// MAX_CHUNKS x UIの最大チャンクサイズ(1800B) = 9MB -> MAX_FILE_SIZE と整合させる
+const MANIFEST_FIXED_LENGTH = 46;  // magic(2)+type(1)+fileId(4)+total(2)+size(4)+hash(32)+nlen(1)
+const DATA_HEADER_LENGTH    = 9;   // magic(2)+type(1)+fileId(4)+idx(2)
+const MAX_CHUNKS        = 5000;
+const MAX_FILE_SIZE     = 8 * 1024 * 1024; // 8MB (MAX_CHUNKS x 1800B の上限に整合)
+const MAX_FILE_NAME_BYTES = 255;
+
+function u16(n){ return [(n>>>8)&0xff, n&0xff]; }
+function u32(n){ return [(n>>>24)&0xff,(n>>>16)&0xff,(n>>>8)&0xff,n&0xff]; }
+function rd16(a,o){ return (a[o]<<8)|a[o+1]; }
+function rd32(a,o){ return ((a[o]<<24)|(a[o+1]<<16)|(a[o+2]<<8)|a[o+3])>>>0; }
+function bytesToLatin1(bytes){ let s=""; const CH=0x8000; for(let i=0;i<bytes.length;i+=CH){ s+=String.fromCharCode.apply(null, bytes.subarray ? bytes.subarray(i,i+CH) : bytes.slice(i,i+CH)); } return s; }
+function utf8Encode(str){ return new TextEncoder().encode(str); }
+function utf8Decode(bytes){ return new TextDecoder().decode(new Uint8Array(bytes)); }
+async function sha256Hex(buf){
+  const d = await crypto.subtle.digest('SHA-256', buf);
+  return [...new Uint8Array(d)].map(b=>b.toString(16).padStart(2,'0')).join('');
+}
+function hexToBytes(hex){ const a=new Uint8Array(hex.length/2); for(let i=0;i<a.length;i++) a[i]=parseInt(hex.substr(i*2,2),16); return a; }
+
+// 安全な乱数によるファイルID生成
+function createFileId(){
+  const buf = new Uint32Array(1);
+  crypto.getRandomValues(buf);
+  return buf[0];
+}
+
+// ファイル名のサニタイズ（OSで禁止された文字・ASCII制御文字を除去）
+// 正規表現にリテラル制御文字を埋め込まず、charCodeAt() で判定する
+function sanitizeFileName(name){
+  const FORBIDDEN = '\\/:*?"<>|';
+  let s = '';
+  for(let i = 0; i < name.length; i++){
+    const c = name.charCodeAt(i);
+    if(c <= 0x1f || FORBIDDEN.indexOf(name[i]) >= 0){
+      s += '_';
+    } else {
+      s += name[i];
+    }
+  }
+  s = s.replace(/[. ]+$/, '').slice(0, 200);
+  return s || 'received-file.bin';
+}
+
+// UTF-8のマルチバイト文字を途中で切断しないバイト列変換
+function encodeFileNameWithinLimit(name, maxBytes){
+  if(maxBytes === undefined) maxBytes = MAX_FILE_NAME_BYTES;
+  const encoder = new TextEncoder();
+  let result = '';
+  for (const char of name) {
+    const candidate = result + char;
+    if (encoder.encode(candidate).length > maxBytes) break;
+    result = candidate;
+  }
+  return encoder.encode(result);
+}
+
+//==================== QR generation ====================
+
+// 画面サイズに応じた整数スケールを計算（非整数倍縮小によるぼやけを防ぐ）
+function calculateScale(moduleCount, margin){
+  const available = Math.min(window.innerWidth * 0.45, 720);
+  return Math.max(2, Math.floor(available / (moduleCount + margin * 2)));
+}
+
+function makeQRCanvas(byteArray, ecl, canvas, margin){
+  const qr = qrcode(0, ecl);                 // 0 = auto version (1..40)
+  qr.addData(bytesToLatin1(byteArray), 'Byte');
+  qr.make();
+  const count = qr.getModuleCount();
+  const scale = calculateScale(count, margin);
+  const size = (count + margin*2) * scale;
+  canvas.width = size; canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  ctx.fillStyle = '#fff'; ctx.fillRect(0,0,size,size);
+  ctx.fillStyle = '#000';
+  for(let r=0;r<count;r++) for(let c=0;c<count;c++) if(qr.isDark(r,c)) ctx.fillRect((c+margin)*scale,(r+margin)*scale,scale,scale);
+  return count;
+}
+
+//==================== tabs ====================
+const tabSend=document.getElementById('tabSend'), tabRecv=document.getElementById('tabRecv');
+const sendView=document.getElementById('sendView'), recvView=document.getElementById('recvView');
+tabSend.onclick=function(){ tabSend.classList.add('active'); tabRecv.classList.remove('active'); sendView.classList.remove('hidden'); recvView.classList.add('hidden'); stopRecv(); };
+tabRecv.onclick=function(){ tabRecv.classList.add('active'); tabSend.classList.remove('active'); recvView.classList.remove('hidden'); sendView.classList.add('hidden'); stopSend(); initCameras(); };
+
+//======================================================
+// SENDER
+//======================================================
+const fileInput=document.getElementById('fileInput'), fileMeta=document.getElementById('fileMeta');
+const presetSel=document.getElementById('presetSel');
+const chunkRange=document.getElementById('chunkRange'), chunkVal=document.getElementById('chunkVal');
+const intvRange=document.getElementById('intvRange'), intvVal=document.getElementById('intvVal');
+const eclSel=document.getElementById('eclSel'), startBtn=document.getElementById('startBtn'), stopBtn=document.getElementById('stopBtn');
+const repeatRange=document.getElementById('repeatRange'), repeatVal=document.getElementById('repeatVal');
+const qrCanvas=document.getElementById('qrCanvas'), frameLabel=document.getElementById('frameLabel'), sendStat=document.getElementById('sendStat');
+
+let fileBytes=null, fileName="", fileHashHex="", fileId=0;
+let sendTimer=null;
+let applyingPreset=false;
+
+const PRESETS = {
+  stable:   { chunk: 200, interval: 700, ecl: 'H', repeat: 3 },
+  standard: { chunk: 400, interval: 500, ecl: 'Q', repeat: 2 },
+  fast:     { chunk: 800, interval: 200, ecl: 'M', repeat: 1 }
+};
+
+function markCustomPreset(){
+  if(!applyingPreset) presetSel.value='custom';
+}
+
+function applyPreset(name){
+  const p=PRESETS[name];
+  if(!p) return;
+  applyingPreset=true;
+  chunkRange.value=p.chunk; chunkVal.textContent=String(p.chunk);
+  intvRange.value=p.interval; intvVal.textContent=String(p.interval);
+  eclSel.value=p.ecl;
+  repeatRange.value=p.repeat; repeatVal.textContent=String(p.repeat);
+  applyingPreset=false;
+}
+
+presetSel.onchange=function(){ applyPreset(presetSel.value); };
+chunkRange.oninput=function(){ chunkVal.textContent=chunkRange.value; markCustomPreset(); };
+intvRange.oninput=function(){ intvVal.textContent=intvRange.value; markCustomPreset(); };
+eclSel.onchange=markCustomPreset;
+repeatRange.oninput=function(){ repeatVal.textContent=repeatRange.value; markCustomPreset(); };
+
+function showFileMeta(name, size, hashHex){
+  fileMeta.replaceChildren();
+  const b = document.createElement('b');
+  b.textContent = name;
+  const br = document.createElement('br');
+  const hashSpan = document.createElement('span');
+  hashSpan.className = 'hint';
+  hashSpan.textContent = hashHex.slice(0,16) + '…';
+  fileMeta.append(
+    b,
+    document.createTextNode(' — ' + size.toLocaleString() + ' バイト'),
+    br,
+    document.createTextNode('SHA-256: '),
+    hashSpan
+  );
+}
+
+fileInput.onchange=async function(){
+  const f=fileInput.files[0]; if(!f){ return; }
+  if(f.size > MAX_FILE_SIZE){
+    fileMeta.textContent = 'ファイルサイズが上限（' + (MAX_FILE_SIZE/1024/1024).toFixed(0) + ' MB）を超えています。';
+    startBtn.disabled = true;
+    return;
+  }
+  const buf=await f.arrayBuffer();
+  fileBytes=new Uint8Array(buf);
+  fileName=f.name;
+  fileHashHex=await sha256Hex(buf);
+  fileId=createFileId();
+  showFileMeta(fileName, fileBytes.length, fileHashHex);
+  startBtn.disabled=false;
+};
+
+function buildFrames(){
+  const chunkSize=parseInt(chunkRange.value,10);
+  const total=Math.ceil(fileBytes.length/chunkSize) || 1;
+  if(fileBytes.length > MAX_FILE_SIZE){
+    throw new Error('ファイルサイズが上限（' + (MAX_FILE_SIZE/1024/1024).toFixed(0) + ' MB）を超えています');
+  }
+  if(total > MAX_CHUNKS){
+    throw new Error('チャンク数が上限（' + MAX_CHUNKS + '）を超えています。チャンクサイズを大きくするか、ファイルサイズを小さくしてください。');
+  }
+  const frames=[];
+  const nameBytes=encodeFileNameWithinLimit(fileName);
+  const hashBytes=hexToBytes(fileHashHex);
+  const man=[MAGIC0,MAGIC1,TYPE_MANIFEST, ...u32(fileId), ...u16(total), ...u32(fileBytes.length), ...hashBytes, nameBytes.length, ...nameBytes];
+  const manifest=Uint8Array.from(man);
+  for(let i=0;i<total;i++){
+    const slice=fileBytes.subarray(i*chunkSize,(i+1)*chunkSize);
+    const head=[MAGIC0,MAGIC1,TYPE_DATA, ...u32(fileId), ...u16(i)];
+    const fr=new Uint8Array(head.length+slice.length);
+    fr.set(head,0); fr.set(slice,head.length);
+    frames.push(fr);
+  }
+  return {manifest, frames, total, chunkSize};
+}
+
+const QR_MARGIN = 4; // QRコード標準の4モジュールのクワイエットゾーン
+
+startBtn.onclick=function(){
+  if(!fileBytes) return;
+  let framesData;
+  try { framesData=buildFrames(); }
+  catch(e){ sendStat.textContent='⚠ ' + e.message; return; }
+  const {manifest, frames, total, chunkSize}=framesData;
+  const ecl=eclSel.value, intv=parseInt(intvRange.value,10);
+  const repeat=parseInt(repeatRange.value,10);
+  const playlist=[]; const EVERY=12;
+  playlist.push({m:true, payload:manifest});
+  for(let i=0;i<frames.length;i++){ playlist.push({m:false, idx:i, payload:frames[i]}); if((i+1)%EVERY===0) playlist.push({m:true,payload:manifest}); }
+  startBtn.disabled=true; stopBtn.classList.remove('hidden');
+  fileInput.disabled=true; presetSel.disabled=true; chunkRange.disabled=true; intvRange.disabled=true; eclSel.disabled=true; repeatRange.disabled=true;
+  let p=0, pass=0, repeatPos=0;
+  function tick(){
+    const item=playlist[p];
+    let modCount=0, err=null;
+    try { modCount=makeQRCanvas(item.payload, ecl, qrCanvas, QR_MARGIN); }
+    catch(e){ err=e; }
+    if(err){
+      frameLabel.textContent='⚠ チャンクが大きすぎてQRに収まりません。チャンクサイズを下げてください。';
+      stopSend(); return;
+    }
+    const repeatLabel = repeat > 1 ? ' ・ 表示 ' + (repeatPos + 1) + '/' + repeat : '';
+    frameLabel.textContent = item.m
+      ? 'マニフェスト（version≈' + Math.round((modCount-17)/4) + ' / ' + modCount + 'x' + modCount + '）' + repeatLabel
+      : 'チャンク ' + (item.idx+1) + ' / ' + total + '（' + modCount + 'x' + modCount + '）' + repeatLabel;
+    const onePassSec = playlist.length * intv * repeat / 1000;
+    sendStat.replaceChildren(
+      document.createTextNode('全 '),
+      Object.assign(document.createElement('b'), {textContent: String(total)}),
+      document.createTextNode(' チャンク・'),
+      Object.assign(document.createElement('b'), {textContent: String(chunkSize)}),
+      document.createTextNode(' B/枚 ・ 連続表示 '),
+      Object.assign(document.createElement('b'), {textContent: String(repeat)}),
+      document.createTextNode(' 回 ・ 周回 '),
+      Object.assign(document.createElement('b'), {textContent: String(pass)}),
+      document.createTextNode(' ・ 1周 ≈ '),
+      Object.assign(document.createElement('b'), {textContent: onePassSec.toFixed(1)}),
+      document.createTextNode(' 秒')
+    );
+    repeatPos++;
+    if(repeatPos>=repeat){
+      repeatPos=0;
+      p++;
+      if(p>=playlist.length){ p=0; pass++; }
+    }
+    sendTimer=setTimeout(tick, intv);
+  }
+  tick();
+};
+stopBtn.onclick=stopSend;
+function stopSend(){
+  if(sendTimer){ clearTimeout(sendTimer); sendTimer=null; }
+  stopBtn.classList.add('hidden'); startBtn.disabled=!fileBytes;
+  fileInput.disabled=false; presetSel.disabled=false; chunkRange.disabled=false; intvRange.disabled=false; eclSel.disabled=false; repeatRange.disabled=false;
+}
+
+//======================================================
+// RECEIVER
+//======================================================
+const camSel=document.getElementById('camSel'), camStart=document.getElementById('camStart'), camStop=document.getElementById('camStop');
+const scanSizeSel=document.getElementById('scanSizeSel');
+const video=document.getElementById('video'), recvStat=document.getElementById('recvStat'), recvMeta=document.getElementById('recvMeta');
+const grid=document.getElementById('grid'), scanStat=document.getElementById('scanStat'), dlArea=document.getElementById('dlArea');
+const scanCanvas=document.createElement('canvas'), scanCtx=scanCanvas.getContext('2d',{willReadFrequently:true});
+
+let stream=null, scanning=false, rafId=null;
+let rcv=null;
+let downloadUrl=null;
+let scanStats=null;
+
+function clearDownload(){
+  if(downloadUrl){ URL.revokeObjectURL(downloadUrl); downloadUrl=null; }
+  dlArea.replaceChildren();
+}
+
+function createDownloadLink(url, name){
+  clearDownload();
+  downloadUrl = url;
+  const link = document.createElement('a');
+  link.className = 'dl';
+  link.href = url;
+  link.download = sanitizeFileName(name);
+  link.textContent = '⬇ ' + name + ' を保存';
+  dlArea.appendChild(link);
+  return link;
+}
+
+async function initCameras(){
+  if(!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia){
+    recvStat.replaceChildren(Object.assign(document.createElement('span'), {className:'bad', textContent:'このブラウザ/コンテキストではカメラを利用できません（secure context が必要）。'}));
+    return;
+  }
+  try{
+    const devs=await navigator.mediaDevices.enumerateDevices();
+    const cams=devs.filter(function(d){ return d.kind==='videoinput'; });
+    camSel.replaceChildren();
+    cams.forEach(function(c,i){ const o=document.createElement('option'); o.value=c.deviceId; o.textContent=c.label||('カメラ '+(i+1)); camSel.appendChild(o); });
+    if(!cams.length){ const o=document.createElement('option'); o.textContent='(起動後に選択可能)'; camSel.appendChild(o); }
+  }catch(e){ /* labels appear after permission */ }
+}
+
+camStart.onclick=async function(){
+  try{
+    const constraints={ video: camSel.value ? {deviceId:{exact:camSel.value}} : {facingMode:'environment'} };
+    constraints.video.width={ideal:1280}; constraints.video.height={ideal:720};
+    stream=await navigator.mediaDevices.getUserMedia(constraints);
+    video.srcObject=stream; await video.play();
+    await initCameras();
+    camStart.classList.add('hidden'); camStop.classList.remove('hidden');
+    scanSizeSel.disabled=true;
+    scanning=true;
+    lastScanAt=0;
+    resetReceive();
+    rafId=requestAnimationFrame(loopScan);
+    recvStat.textContent='読取中… マニフェスト待機中';
+  }catch(e){
+    recvStat.replaceChildren();
+    const bad = document.createElement('span');
+    bad.className = 'bad';
+    bad.textContent = 'カメラ起動に失敗: ' + e.message;
+    const br = document.createElement('br');
+    const hint = document.createElement('span');
+    hint.className = 'hint';
+    hint.textContent = 'file:// で拒否される場合は localhost 配信をお試しください。';
+    recvStat.append(bad, br, hint);
+  }
+};
+camStop.onclick=stopRecv;
+function stopRecv(){
+  scanning=false; if(rafId){ cancelAnimationFrame(rafId); rafId=null; }
+  if(stream){ stream.getTracks().forEach(function(t){ t.stop(); }); stream=null; }
+  camStart.classList.remove('hidden'); camStop.classList.add('hidden');
+  scanSizeSel.disabled=false;
+}
+
+function resetReceive(){
+  rcv=null;
+  lastStatN=-1;
+  grid.replaceChildren();
+  clearDownload();
+  recvMeta.textContent='';
+  resetScanStats();
+}
+
+function resetScanStats(){
+  scanStats={
+    startedAt: performance.now(),
+    attempts: 0,
+    decoded: 0,
+    newChunks: 0,
+    duplicates: 0,
+    manifests: 0,
+    lastChunk: null
+  };
+  scanStat.textContent='読取 0 / 試行 0 ・ 新規 0 ・ 重複 0 ・ マニフェスト 0';
+}
+
+function updateScanStat(){
+  if(!scanStats) return;
+  const elapsedSec=Math.max(0.1, (performance.now()-scanStats.startedAt)/1000);
+  const cps=scanStats.newChunks/elapsedSec;
+  scanStat.textContent =
+    '読取 ' + scanStats.decoded + ' / 試行 ' + scanStats.attempts +
+    ' ・ 新規 ' + scanStats.newChunks +
+    ' ・ 重複 ' + scanStats.duplicates +
+    ' ・ マニフェスト ' + scanStats.manifests +
+    ' ・ ' + cps.toFixed(2) + ' chunks/s' +
+    ' ・ 経過 ' + elapsedSec.toFixed(1) + ' 秒' +
+    (scanStats.lastChunk !== null ? ' ・ 最終チャンク ' + (scanStats.lastChunk + 1) : '');
+}
+
+function parseManifest(bytes){
+  if(bytes.length < MANIFEST_FIXED_LENGTH){
+    throw new Error('マニフェストが短すぎます');
+  }
+  const fileId  = rd32(bytes, 3);
+  const total   = rd16(bytes, 7);
+  const size    = rd32(bytes, 9);
+  const nameLength = bytes[45];
+  if(total < 1 || total > MAX_CHUNKS){
+    throw new Error('チャンク数が許容範囲外です');
+  }
+  if(size > MAX_FILE_SIZE){
+    throw new Error('ファイルサイズが上限を超えています');
+  }
+  if(nameLength > MAX_FILE_NAME_BYTES || bytes.length !== MANIFEST_FIXED_LENGTH + nameLength){
+    throw new Error('ファイル名長が不正です');
+  }
+  const hashHex = [...bytes.slice(13,45)].map(function(b){ return b.toString(16).padStart(2,'0'); }).join('');
+  const name    = utf8Decode(bytes.slice(46, 46 + nameLength));
+  return {fileId:fileId, total:total, size:size, hashHex:hashHex, name:name};
+}
+
+function isSameManifest(current, incoming){
+  return (
+    current.fileId  === incoming.fileId  &&
+    current.total   === incoming.total   &&
+    current.size    === incoming.size    &&
+    current.hashHex === incoming.hashHex
+  );
+}
+
+function showReceiveMeta(name, size, total){
+  recvMeta.replaceChildren();
+  const b = document.createElement('b');
+  b.textContent = name;
+  recvMeta.append(b, document.createTextNode(' — ' + size.toLocaleString() + ' B ・ ' + total + ' チャンク'));
+}
+
+function setupRcv(fileId,total,size,hashHex,name){
+  rcv={fileId:fileId,total:total,size:size,hashHex:hashHex,name:name,chunks:new Array(total),got:new Set()};
+  grid.replaceChildren();
+  const cols=Math.ceil(Math.sqrt(total*1.6));
+  grid.style.gridTemplateColumns='repeat(' + Math.min(cols,40) + ', 1fr)';
+  for(let i=0;i<total;i++){ const d=document.createElement('div'); d.className='cell'; d.id='c'+i; grid.appendChild(d); }
+  showReceiveMeta(name, size, total);
+}
+
+function handleFrame(bytes){
+  if(bytes.length<3 || bytes[0]!==MAGIC0 || bytes[1]!==MAGIC1) return {type:'ignored'};
+  const type=bytes[2];
+  if(type===TYPE_MANIFEST){
+    let parsed;
+    try { parsed=parseManifest(bytes); }
+    catch(e){ return {type:'ignored'}; }
+    if(!rcv || rcv.fileId!==parsed.fileId){
+      setupRcv(parsed.fileId, parsed.total, parsed.size, parsed.hashHex, parsed.name);
+    } else if(!isSameManifest(rcv, parsed)){
+      recvStat.textContent='異常：同一IDで異なるマニフェストを受信しました。受信を中断します。';
+      stopRecv();
+      return {type:'ignored'};
+    }
+    return {type:'manifest'};
+  } else if(type===TYPE_DATA){
+    if(!rcv) return {type:'ignored'};
+    if(bytes.length < DATA_HEADER_LENGTH) return {type:'ignored'};
+    const fid=rd32(bytes,3); if(fid!==rcv.fileId) return {type:'ignored'};
+    const idx=rd16(bytes,7);
+    if(idx>=rcv.total) return {type:'ignored'};
+    if(rcv.got.has(idx)) return {type:'duplicate', idx:idx};
+    rcv.chunks[idx]=bytes.slice(9);
+    rcv.got.add(idx);
+    const cell=document.getElementById('c'+idx); if(cell) cell.classList.add('got');
+    if(rcv.got.size===rcv.total) finalize();
+    return {type:'newChunk', idx:idx};
+  }
+  return {type:'ignored'};
+}
+
+let lastStatN=-1;
+function updateRecvStat(){
+  if(!rcv){ return; }
+  const n=rcv.got.size;
+  if(n===lastStatN) return; lastStatN=n;
+  recvStat.replaceChildren(
+    document.createTextNode('受信 '),
+    Object.assign(document.createElement('b'), {textContent: String(n)}),
+    document.createTextNode(' / '),
+    Object.assign(document.createElement('b'), {textContent: String(rcv.total)}),
+    document.createTextNode(' チャンク（' + Math.floor(n/rcv.total*100) + '%）')
+  );
+}
+
+async function finalize(){
+  scanning=false; if(rafId){ cancelAnimationFrame(rafId); rafId=null; }
+  recvStat.textContent='全チャンク受信。検証中…';
+  let totalLen=0; rcv.chunks.forEach(function(c){ totalLen+=c.length; });
+  const out=new Uint8Array(totalLen); let off=0;
+  for(let i=0;i<rcv.total;i++){ out.set(rcv.chunks[i],off); off+=rcv.chunks[i].length; }
+  const hex=await sha256Hex(out.buffer);
+  const hashMatches = hex === rcv.hashHex;
+  const sizeMatches = out.length === rcv.size;
+
+  if(!hashMatches || !sizeMatches){
+    const span = document.createElement('span');
+    span.className = 'bad';
+    span.textContent = '⚠ 完了したが検証に失敗しました。ファイルは保存されません。送信側を再表示し、必要に応じてチャンクサイズや表示間隔を調整して再送してください。';
+    recvStat.replaceChildren(span);
+    stopRecv();
+    return;
+  }
+
+  const blob=new Blob([out],{type:'application/octet-stream'});
+  const url=URL.createObjectURL(blob);
+  const link=createDownloadLink(url, rcv.name);
+
+  const span = document.createElement('span');
+  span.className = 'ok';
+  span.textContent = '✔ 完了・SHA-256 一致（' + out.length.toLocaleString() + ' B）';
+  recvStat.replaceChildren(span);
+
+  link.click();
+  stopRecv();
+}
+
+let lastScanAt=0;
+const SCAN_INTERVAL_MS=70;
+
+function loopScan(timestamp){
+  if(!scanning) return;
+  if(timestamp - lastScanAt >= SCAN_INTERVAL_MS && video.readyState===video.HAVE_ENOUGH_DATA){
+    lastScanAt=timestamp;
+    const vw=video.videoWidth, vh=video.videoHeight;
+    if(vw && vh){
+      let sw=vw, sh=vh;
+      if(scanSizeSel.value!=='native'){
+        const targetW=parseInt(scanSizeSel.value,10);
+        if(vw>targetW){
+          sw=targetW;
+          sh=Math.round(vh*targetW/vw);
+        }
+      }
+      scanCanvas.width=sw; scanCanvas.height=sh;
+      scanCtx.drawImage(video,0,0,sw,sh);
+      const img=scanCtx.getImageData(0,0,sw,sh);
+      if(scanStats) scanStats.attempts++;
+      const code=jsQR(img.data, sw, sh, {inversionAttempts:'dontInvert'});
+      if(code && code.binaryData && code.binaryData.length){
+        if(scanStats) scanStats.decoded++;
+        const result=handleFrame(Uint8Array.from(code.binaryData));
+        if(scanStats){
+          if(result.type==='manifest') scanStats.manifests++;
+          else if(result.type==='newChunk'){
+            scanStats.newChunks++;
+            scanStats.lastChunk=result.idx;
+          } else if(result.type==='duplicate'){
+            scanStats.duplicates++;
+            scanStats.lastChunk=result.idx;
+          }
+        }
+        updateRecvStat();
+      }
+      updateScanStat();
+    }
+  }
+  rafId=requestAnimationFrame(loopScan);
+}
+</script>
+</body>
+</html>
