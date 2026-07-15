@@ -1,0 +1,3 @@
+# serve_https.py が生成する自己署名証明書（秘密鍵を含むためコミットしない）
+cert.pem
+key.pem

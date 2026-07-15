@@ -3,6 +3,9 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#0f1115">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
 <title>QR ファイル転送 (オフライン)</title>
 <style>
   :root { --bg:#0f1115; --panel:#1a1d24; --fg:#e7e9ee; --mut:#9aa0ab; --acc:#4f8cff; --ok:#37c172; --bad:#e0556e; --bd:#2a2e38; }
@@ -42,6 +45,18 @@
   .ok { color:var(--ok); } .bad { color:var(--bad); }
   a.dl { display:inline-block; margin-top:10px; background:var(--ok); color:#03240f; padding:10px 18px; border-radius:8px; text-decoration:none; font-weight:600; }
   .val { display:inline-block; min-width:42px; text-align:right; color:var(--fg); }
+  @media (max-width: 640px) {
+    header { padding:10px 12px; gap:10px; }
+    main { padding:12px; }
+    .panel { padding:12px; }
+    .tabs { margin-left:0; width:100%; }
+    .tab { flex:1 1 auto; padding:11px 8px; }
+    /* iOS Safari はフォーカスした入力の font-size が 16px 未満だと画面をズームする */
+    select, button, input { font-size:16px; }
+    button.primary, button.ghost { padding:12px 16px; }
+    input[type=range] { height:32px; }
+    video { max-width:100%; }
+  }
 </style>
 </head>
 <body>
@@ -148,7 +163,7 @@
           <div id="recvMeta" class="hint" style="margin-top:10px"></div>
         </div>
       </div>
-      <p class="hint">カメラ利用には secure context が必要です。<code>file://</code> でカメラが起動しない場合は、このフォルダで <code>python -m http.server</code> を実行し <code>http://localhost:8000/qr-transfer.html</code> を開いてください。</p>
+      <p class="hint">カメラ利用には secure context（https:// または localhost）が必要です。PCで <code>file://</code> から開いてカメラが起動しない場合は <code>python -m http.server</code> を実行し <code>http://localhost:8000/qr-transfer.html</code> を開いてください。スマホ（Android / iPhone）の場合は、PCで <code>python serve_https.py</code> を実行し、スマホのブラウザで <code>https://PCのIPアドレス:8443</code> を開いてください（初回は自己署名証明書の警告を「詳細設定」から承認）。</p>
       <p class="hint">緑の点灯がまばらでも異常ではありません。未受信チャンクは送信側の周回で回収されます。ただし何周しても進まない場合は、チャンクサイズを下げるか、同一QRの連続表示回数を増やしてください。</p>
     </div>
   </section>
@@ -223,11 +238,30 @@ function encodeFileNameWithinLimit(name, maxBytes){
   return encoder.encode(result);
 }
 
+//==================== screen wake lock ====================
+// モバイルで送受信中に画面がスリープすると転送が止まるため、可能なら画面を維持する
+let wakeLock=null;
+async function acquireWakeLock(){
+  if(!('wakeLock' in navigator)) return;
+  try{ wakeLock=await navigator.wakeLock.request('screen'); }
+  catch(e){ /* 非対応・省電力モードなどでは黙って諦める */ }
+}
+function releaseWakeLock(){
+  if(wakeLock){ wakeLock.release().catch(function(){}); wakeLock=null; }
+}
+// タブ復帰時に自動再取得（wake lock はタブが隠れると解放される）
+document.addEventListener('visibilitychange', function(){
+  if(document.visibilityState==='visible' && (sendActive || scanning)) acquireWakeLock();
+});
+
 //==================== QR generation ====================
 
 // 画面サイズに応じた整数スケールを計算（非整数倍縮小によるぼやけを防ぐ）
-function calculateScale(moduleCount, margin){
-  const available = Math.min(window.innerWidth * 0.45, 720);
+// モバイルでは1カラム表示になるため、実際の親要素幅を基準にする
+function calculateScale(moduleCount, margin, canvas){
+  const wrap = canvas && canvas.parentElement;
+  const containerW = (wrap && wrap.clientWidth) ? wrap.clientWidth : window.innerWidth * 0.45;
+  const available = Math.min(containerW, window.innerHeight * 0.7, 720);
   return Math.max(2, Math.floor(available / (moduleCount + margin * 2)));
 }
 
@@ -236,7 +270,7 @@ function makeQRCanvas(byteArray, ecl, canvas, margin){
   qr.addData(bytesToLatin1(byteArray), 'Byte');
   qr.make();
   const count = qr.getModuleCount();
-  const scale = calculateScale(count, margin);
+  const scale = calculateScale(count, margin, canvas);
   const size = (count + margin*2) * scale;
   canvas.width = size; canvas.height = size;
   const ctx = canvas.getContext('2d');
@@ -470,6 +504,7 @@ startBtn.onclick=function(){
   catch(e){ sendStat.textContent='⚠ ' + e.message; return; }
   startBtn.disabled=true; stopBtn.classList.remove('hidden');
   sendActive=true;
+  acquireWakeLock();
   setSendSettingsDisabled(true);
   setManualControlsEnabled(true);
   renderSendCurrent();
@@ -482,6 +517,7 @@ stopBtn.onclick=stopSend;
 function stopSend(){
   if(sendTimer){ clearTimeout(sendTimer); sendTimer=null; }
   sendActive=false;
+  if(!scanning) releaseWakeLock();
   stopBtn.classList.add('hidden'); startBtn.disabled=!fileBytes;
   setSendSettingsDisabled(false);
   setManualControlsEnabled(!!sendSession);
@@ -588,6 +624,16 @@ manifestBtn.onclick=function(){
   renderSendCurrent();
 };
 
+// 画面回転・ウィンドウリサイズ時に表示中QRを最適サイズで再描画
+let resizeTimer=null;
+window.addEventListener('resize', function(){
+  if(resizeTimer) clearTimeout(resizeTimer);
+  resizeTimer=setTimeout(function(){
+    resizeTimer=null;
+    if(sendSession && !sendView.classList.contains('hidden')) renderSendCurrent();
+  }, 200);
+});
+
 //======================================================
 // RECEIVER
 //======================================================
@@ -619,23 +665,46 @@ function createDownloadLink(url, name){
   return link;
 }
 
+// カメラAPIが使えない理由を状況別に説明する
+function cameraUnavailableMessage(){
+  if(window.isSecureContext){
+    return 'このブラウザではカメラAPIを利用できません。Chrome / Edge / Safari の最新版をお使いください。';
+  }
+  return 'カメラは secure context（https:// または localhost）でのみ利用できます。現在は ' +
+    location.protocol + '// で開かれているため利用できません。' +
+    'PCなら http://localhost で、スマホなら付属の serve_https.py でHTTPS配信して https://PCのIP:8443 から開いてください。';
+}
+
+function showCameraUnavailable(){
+  recvStat.replaceChildren(Object.assign(document.createElement('span'), {className:'bad', textContent:cameraUnavailableMessage()}));
+}
+
 async function initCameras(){
   if(!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia){
-    recvStat.replaceChildren(Object.assign(document.createElement('span'), {className:'bad', textContent:'このブラウザ/コンテキストではカメラを利用できません（secure context が必要）。'}));
+    showCameraUnavailable();
     return;
   }
   try{
     const devs=await navigator.mediaDevices.enumerateDevices();
     const cams=devs.filter(function(d){ return d.kind==='videoinput'; });
+    const prev=camSel.value;
     camSel.replaceChildren();
+    // 既定は「自動」: モバイルで確実に背面カメラが選ばれるよう facingMode に任せる
+    const auto=document.createElement('option');
+    auto.value=''; auto.textContent='自動（背面カメラ優先）';
+    camSel.appendChild(auto);
     cams.forEach(function(c,i){ const o=document.createElement('option'); o.value=c.deviceId; o.textContent=c.label||('カメラ '+(i+1)); camSel.appendChild(o); });
-    if(!cams.length){ const o=document.createElement('option'); o.textContent='(起動後に選択可能)'; camSel.appendChild(o); }
+    if(prev && [...camSel.options].some(function(o){ return o.value===prev; })) camSel.value=prev;
   }catch(e){ /* labels appear after permission */ }
 }
 
 camStart.onclick=async function(){
+  if(!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia){
+    showCameraUnavailable();
+    return;
+  }
   try{
-    const constraints={ video: camSel.value ? {deviceId:{exact:camSel.value}} : {facingMode:'environment'} };
+    const constraints={ video: camSel.value ? {deviceId:{exact:camSel.value}} : {facingMode:{ideal:'environment'}} };
     constraints.video.width={ideal:1280}; constraints.video.height={ideal:720};
     stream=await navigator.mediaDevices.getUserMedia(constraints);
     video.srcObject=stream; await video.play();
@@ -643,6 +712,7 @@ camStart.onclick=async function(){
     camStart.classList.add('hidden'); camStop.classList.remove('hidden');
     scanSizeSel.disabled=true;
     scanning=true;
+    acquireWakeLock();
     lastScanAt=0;
     resetReceive();
     rafId=requestAnimationFrame(loopScan);
@@ -651,17 +721,22 @@ camStart.onclick=async function(){
     recvStat.replaceChildren();
     const bad = document.createElement('span');
     bad.className = 'bad';
-    bad.textContent = 'カメラ起動に失敗: ' + e.message;
+    bad.textContent = 'カメラ起動に失敗: ' + e.name + ' — ' + e.message;
     const br = document.createElement('br');
     const hint = document.createElement('span');
     hint.className = 'hint';
-    hint.textContent = 'file:// で拒否される場合は localhost 配信をお試しください。';
+    hint.textContent = e.name==='NotAllowedError'
+      ? 'カメラの使用が許可されていません。ブラウザのサイト設定（アドレスバーの鍵/カメラアイコン）からこのページのカメラを許可して再試行してください。'
+      : e.name==='NotFoundError'
+      ? '利用可能なカメラが見つかりません。カメラ選択を「自動」に戻して再試行してください。'
+      : 'file:// や http://（localhost以外）で開いている場合はカメラを利用できません。serve_https.py でのHTTPS配信をお試しください。';
     recvStat.append(bad, br, hint);
   }
 };
 camStop.onclick=stopRecv;
 function stopRecv(){
   scanning=false; if(rafId){ cancelAnimationFrame(rafId); rafId=null; }
+  if(!sendActive) releaseWakeLock();
   if(stream){ stream.getTracks().forEach(function(t){ t.stop(); }); stream=null; }
   camStart.classList.remove('hidden'); camStop.classList.add('hidden');
   scanSizeSel.disabled=false;
@@ -868,6 +943,13 @@ function loopScan(timestamp){
     }
   }
   rafId=requestAnimationFrame(loopScan);
+}
+
+//==================== offline support ====================
+// https配信時のみService Workerを登録し、一度開けば圏外でも再訪できるようにする。
+// file:// や sw.js のない環境では登録に失敗するが、アプリ動作には影響しない。
+if('serviceWorker' in navigator && (location.protocol==='https:' || location.hostname==='localhost')){
+  navigator.serviceWorker.register('./sw.js').catch(function(){});
 }
 </script>
 </body>

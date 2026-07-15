@@ -20,3 +20,8 @@ for marker in ("/*INLINE:qrcode*/", "/*INLINE:jsQR*/"):
 out = here / "qr-transfer.html"
 out.write_text(app, encoding="utf-8")
 print("wrote", out, out.stat().st_size, "bytes")
+
+# GitHub Pages のルートURLでも開けるよう同一内容の index.html も出力
+index = here / "index.html"
+index.write_text(app, encoding="utf-8")
+print("wrote", index, index.stat().st_size, "bytes")

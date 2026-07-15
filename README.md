@@ -49,7 +49,37 @@
 
 解析解像度は受信側カメラ映像を縮小して読み取る設定です。初期値は幅640px相当です。読みにくい場合は「カメラ解像度のまま」に戻してください。
 
-## カメラが起動しないとき
+## スマホ（Android / iPhone）で使う
+
+スマホは送信（QR表示）・受信（カメラ読取）のどちらにも使えます。ただし、カメラは **secure context（HTTPS または localhost）でしか起動しません**。スマホから `file://` や `http://PCのIP:8000` で開くと insecure context となり、権限エラーのような表示でカメラが拒否されます。
+
+ページをHTTPSで読み込む方法は2つあります。**転送そのものはどちらもカメラと画面だけで行われ、ファイルの中身がネットワークに流れることはありません。**
+
+### 方法A: GitHub Pages（スマホとPCが別ネットワークでもOK・推奨）
+
+スマホのブラウザ（モバイル回線可）で以下を開くだけです。
+
+```
+https://uhy-uhy.github.io/QR-Transfer/
+```
+
+一度開けば Service Worker がページをキャッシュするため、以降は**圏外・機内モードでも**同じURLで起動できます。「ホーム画面に追加」しておくとアプリのように使えます。
+
+### 方法B: PCから自己署名HTTPSで配信（スマホとPCが同一LANの場合）
+
+```bash
+python serve_https.py
+# 表示されたURL（例: https://192.168.1.10:8443/qr-transfer.html）をスマホのブラウザで開く
+```
+
+- PCとスマホを同じWi-Fi / LANに接続してください
+- 証明書は自己署名のため、初回アクセス時に警告が出ます。「詳細設定」→「アクセスする（安全ではありません）」で続行してください
+- 証明書の生成には `cryptography`（`pip install cryptography`）または `openssl` コマンドのどちらかが必要です（初回のみ）
+- Windowsファイアウォールの許可ダイアログが出たら「アクセスを許可」してください
+
+いずれの方法でも、送受信中は画面スリープを自動で抑止します（Wake Lock対応ブラウザのみ）。
+
+## カメラが起動しないとき（PC）
 
 `getUserMedia`（カメラ）は secure context（HTTPS / localhost / 多くのブラウザでは `file://`）でのみ動作します。受信側で `file://` から開いてカメラが拒否される場合は、このフォルダで簡易サーバを立てて localhost 経由で開いてください。
 
@@ -77,7 +107,9 @@ python -m http.server 8000
 - `_app.html` - アプリ本体（ライブラリは `/*INLINE:...*/` プレースホルダ）
 - `lib/qrcode.js` - QR生成ライブラリ
 - `lib/jsQR.js` - QRデコーダ
-- `build.py` - `_app.html` + `lib/*` から `qr-transfer.html` を生成
+- `build.py` - `_app.html` + `lib/*` から `qr-transfer.html` と `index.html` を生成
+- `serve_https.py` - スマホ用HTTPS配信サーバ（自己署名証明書を自動生成）
+- `sw.js` / `manifest.webmanifest` / `icon.svg` - オフラインキャッシュ（PWA）用。https配信時のみ有効
 - `test_roundtrip.cjs` / `test_protocol.cjs` - Node検証スクリプト
 
 ```bash
