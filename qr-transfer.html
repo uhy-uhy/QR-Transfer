@@ -29,7 +29,13 @@
   button.ghost { background:transparent; color:var(--fg); border:1px solid var(--bd); padding:9px 16px; border-radius:8px; cursor:pointer; }
   button.ghost:disabled { opacity:.5; cursor:not-allowed; }
   canvas.qr { image-rendering:pixelated; background:#fff; border-radius:8px; max-width:100%; height:auto; }
-  .qrwrap { display:flex; justify-content:center; align-items:center; min-height:240px; }
+  .qrwrap { display:flex; justify-content:center; align-items:center; min-height:240px; position:relative; }
+  #qrWrap:fullscreen { background:#fff; }
+  #qrWrap.pseudo-full { position:fixed; inset:0; z-index:50; background:#fff; }
+  #qrWrap .fsui { display:none; }
+  #qrWrap.fs-active .fsui { display:block; }
+  .fslabel { position:absolute; left:0; right:0; bottom:12px; text-align:center; color:#333; font-size:14px; pointer-events:none; }
+  .fsexit { position:absolute; top:10px; right:10px; background:#eee; color:#333; border:1px solid #ccc; border-radius:8px; padding:8px 14px; cursor:pointer; font-size:14px; }
   video { width:100%; max-width:480px; border-radius:8px; background:#000; }
   .stat { font-variant-numeric:tabular-nums; font-size:14px; color:var(--mut); }
   .stat b { color:var(--fg); }
@@ -90,7 +96,8 @@
             <span class="hint">（小さいほどQRが読み取りやすいが枚数が増える）</span></label>
           <input type="range" id="chunkRange" min="200" max="1800" step="50" value="400">
 
-          <label>表示間隔: <span class="val" id="intvVal">500</span> ms/枚</label>
+          <label>表示間隔: <span class="val" id="intvVal">500</span> ms/枚
+            <span class="hint">（自動送り / Space 長押し時）</span></label>
           <input type="range" id="intvRange" min="60" max="1000" step="10" value="500">
 
           <label>誤り訂正レベル</label>
@@ -101,14 +108,16 @@
             <option value="H">H（最高・読取に強い）</option>
           </select>
 
-          <label>同一QRの連続表示: <span class="val" id="repeatVal">2</span> 回</label>
-          <input type="range" id="repeatRange" min="1" max="5" step="1" value="2">
-
           <label>表示モード</label>
           <select id="sendModeSel">
-            <option value="auto" selected>自動で切替</option>
-            <option value="manual">手動で切替</option>
+            <option value="manual" selected>手動で切替（キー / クリック操作）</option>
+            <option value="auto">自動で切替（コード化ストリーム）</option>
           </select>
+
+          <div id="repeatWrap">
+            <label>同一QRの連続表示: <span class="val" id="repeatVal">2</span> 回</label>
+            <input type="range" id="repeatRange" min="1" max="5" step="1" value="2">
+          </div>
 
           <div style="margin-top:14px" class="row">
             <button class="primary" id="startBtn" disabled>▶ 表示開始</button>
@@ -118,19 +127,25 @@
             <button class="ghost" id="prevFrameBtn" disabled>← 前へ</button>
             <button class="ghost" id="nextFrameBtn" disabled>次へ →</button>
             <button class="ghost" id="manifestBtn" disabled>マニフェスト</button>
+            <button class="ghost" id="fsBtn" disabled>⛶ 全画面</button>
           </div>
+          <div class="hint" style="margin-top:6px">キー操作: ← → 移動 ・ Space 次へ（長押しで連続送り）・ 数字+Enter 指定チャンク ・ M マニフェスト ・ Home/End 先頭/末尾 ・ F 全画面</div>
           <div id="sendStat" class="stat" style="margin-top:10px"></div>
         </div>
         <div class="col">
-          <div class="qrwrap"><canvas id="qrCanvas" class="qr" width="240" height="240"></canvas></div>
+          <div class="qrwrap" id="qrWrap">
+            <canvas id="qrCanvas" class="qr" width="240" height="240"></canvas>
+            <div class="fsui fslabel" id="fsLabel"></div>
+            <button class="fsui fsexit" id="fsExit" type="button">✕ 閉じる (Esc)</button>
+          </div>
           <div class="hint" id="frameLabel" style="text-align:center"></div>
           <label>送信チャンク位置（緑=現在表示中 / クリックで表示）</label>
           <div id="sendGrid" class="grid"></div>
           <div id="sendGridMeta" class="hint" style="margin-top:10px"></div>
         </div>
       </div>
-      <p class="hint">送信側はネットワーク不要。受信側PCのWebカメラでこの画面のQRを撮影してください。途中で取りこぼしても、ループ表示が周回するうちに全チャンクが揃います。</p>
-      <p class="hint">読み取りがまばらな場合は、まず「安定優先」プリセットを使用してください。それでも不安定な場合は、送信側画面を大きく表示し、反射を避け、受信側カメラのピントを合わせてください。</p>
+      <p class="hint">既定は手動モードです。「表示開始」の後、← → / Space キーでQRを切り替えながら受信側カメラに読ませてください。受信側に表示される「未受信」の番号は、数字キー+Enter で直接表示できます。</p>
+      <p class="hint">自動モードは、まず全チャンクを一巡表示し、その後はコード化フレーム（ファウンテン符号）で補完します。コード化フレームはどれを拾っても復元に寄与するため、取りこぼしがあっても特定チャンクの再表示を待つ必要がありません。</p>
     </div>
   </section>
 
@@ -161,10 +176,11 @@
           <label>受信進捗（緑=受信済み）</label>
           <div id="grid" class="grid"></div>
           <div id="recvMeta" class="hint" style="margin-top:10px"></div>
+          <div id="missingWrap" class="hint" style="margin-top:6px"></div>
         </div>
       </div>
       <p class="hint">カメラ利用には secure context（https:// または localhost）が必要です。PCで <code>file://</code> から開いてカメラが起動しない場合は <code>python -m http.server</code> を実行し <code>http://localhost:8000/qr-transfer.html</code> を開いてください。スマホ（Android / iPhone）の場合は、PCで <code>python serve_https.py</code> を実行し、スマホのブラウザで <code>https://PCのIPアドレス:8443</code> を開いてください（初回は自己署名証明書の警告を「詳細設定」から承認）。</p>
-      <p class="hint">緑の点灯がまばらでも異常ではありません。未受信チャンクは送信側の周回で回収されます。ただし何周しても進まない場合は、チャンクサイズを下げるか、同一QRの連続表示回数を増やしてください。</p>
+      <p class="hint">「未受信」に表示された番号を送信側に伝え、送信側で数字キー+Enter（またはグリッドのセルをクリック）するとそのチャンクだけを表示できます。自動モードの場合はコード化フレームを拾い続けるだけで自動的に補完されます。</p>
     </div>
   </section>
 
@@ -826,7 +842,8 @@ var qrcode;
 	}
 })();
 </script>
-<script>(function webpackUniversalModuleDefinition(root, factory) {
+<!-- jsQR は Web Worker 内でのみ実行するため data block として保持する -->
+<script type="text/plain" id="jsqrlib">(function webpackUniversalModuleDefinition(root, factory) {
 	if(typeof exports === 'object' && typeof module === 'object')
 		module.exports = factory();
 	else if(typeof define === 'function' && define.amd)
@@ -10930,31 +10947,37 @@ function findAlignmentPattern(matrix, alignmentPatternQuads, topRight, topLeft, 
 <script>
 "use strict";
 //==================== shared helpers ====================
-const MAGIC0 = 0x51, MAGIC1 = 0x54; // 'Q','T'
-const TYPE_MANIFEST = 0, TYPE_DATA = 1;
+// プロトコルv2（マジック 'QU'）。v1（'QT'）とは互換性がなく、v1実装はv2フレームを無視する。
+const MAGIC0 = 0x51, MAGIC1 = 0x55; // 'Q','U'
+const TYPE_MANIFEST = 0, TYPE_DATA = 1, TYPE_FOUNTAIN = 2;
 
 // Protocol limits (送受信共通)
-// MAX_CHUNKS x UIの最大チャンクサイズ(1800B) = 9MB -> MAX_FILE_SIZE と整合させる
-const MANIFEST_FIXED_LENGTH = 46;  // magic(2)+type(1)+fileId(4)+total(2)+size(4)+hash(32)+nlen(1)
-const DATA_HEADER_LENGTH    = 9;   // magic(2)+type(1)+fileId(4)+idx(2)
+// マニフェスト: magic(2)+type(1)+fileId(4)+total(2)+chunkSize(2)+flags(1)+size(4)+hash(32)+nlen(1)
+const MANIFEST_FIXED_LENGTH  = 49;
+const DATA_HEADER_LENGTH     = 9;   // magic(2)+type(1)+fileId(4)+idx(2)
+const FOUNTAIN_HEADER_LENGTH = 13;  // magic(2)+type(1)+fileId(4)+seed(4)+degree(2)
 const MAX_CHUNKS        = 5000;
 const MAX_FILE_SIZE     = 8 * 1024 * 1024; // 8MB (MAX_CHUNKS x 1800B の上限に整合)
 const MAX_FILE_NAME_BYTES = 255;
+const MAX_CHUNK_SIZE    = 4096;
+// flags ビット割当: bit0=deflate-raw圧縮。bit1以降は将来の拡張（ACKカメラモード等）用に予約。
+const FLAG_DEFLATE = 1;
+const AUTO_MANIFEST_EVERY = 13; // 自動モードで13枚に1枚マニフェストを挟む
 
 function u16(n){ return [(n>>>8)&0xff, n&0xff]; }
 function u32(n){ return [(n>>>24)&0xff,(n>>>16)&0xff,(n>>>8)&0xff,n&0xff]; }
 function rd16(a,o){ return (a[o]<<8)|a[o+1]; }
 function rd32(a,o){ return ((a[o]<<24)|(a[o+1]<<16)|(a[o+2]<<8)|a[o+3])>>>0; }
 function bytesToLatin1(bytes){ let s=""; const CH=0x8000; for(let i=0;i<bytes.length;i+=CH){ s+=String.fromCharCode.apply(null, bytes.subarray ? bytes.subarray(i,i+CH) : bytes.slice(i,i+CH)); } return s; }
-function utf8Encode(str){ return new TextEncoder().encode(str); }
 function utf8Decode(bytes){ return new TextDecoder().decode(new Uint8Array(bytes)); }
 async function sha256Hex(buf){
   const d = await crypto.subtle.digest('SHA-256', buf);
   return [...new Uint8Array(d)].map(b=>b.toString(16).padStart(2,'0')).join('');
 }
 function hexToBytes(hex){ const a=new Uint8Array(hex.length/2); for(let i=0;i<a.length;i++) a[i]=parseInt(hex.substr(i*2,2),16); return a; }
+function xorInto(dst, src){ for(let i=0;i<src.length;i++) dst[i]^=src[i]; }
 
-// 安全な乱数によるファイルID生成
+// 安全な乱数によるファイルID・シード生成
 function createFileId(){
   const buf = new Uint32Array(1);
   crypto.getRandomValues(buf);
@@ -10991,6 +11014,68 @@ function encodeFileNameWithinLimit(name, maxBytes){
   return encoder.encode(result);
 }
 
+//==================== deflate 圧縮 ====================
+async function deflateRaw(bytes){
+  if(typeof CompressionStream === 'undefined') return null;
+  try{
+    const stream = new Blob([bytes]).stream().pipeThrough(new CompressionStream('deflate-raw'));
+    return new Uint8Array(await new Response(stream).arrayBuffer());
+  }catch(e){ return null; }
+}
+async function inflateRaw(bytes){
+  const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream('deflate-raw'));
+  return new Uint8Array(await new Response(stream).arrayBuffer());
+}
+
+//==================== fountain code (LT符号) ====================
+// 送受信で完全に同じ手順を踏む必要があるため、決定的な整数演算のみのPRNGを使う。
+function mulberry32(a){
+  a = a >>> 0;
+  return function(){
+    a = (a + 0x6D2B79F5) >>> 0;
+    let t = Math.imul(a ^ (a >>> 15), a | 1);
+    t = (t + Math.imul(t ^ (t >>> 7), t | 61)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+// Robust Soliton 分布のCDF。次数（何個のチャンクをXOR合成するか）のサンプリングに使う。
+// 送信側のみが使用し、選ばれた次数はフレームに明記されるため、受信側とlog/sqrtの
+// 丸め差が出ても問題にならない。
+function buildDegreeCDF(K){
+  const c = 0.03, delta = 0.5; // シミュレーションでK=50..1000の平均オーバーヘッド最小だった組合せ
+  const R = Math.max(1, c * Math.log(K / delta) * Math.sqrt(K));
+  const pivot = Math.max(2, Math.min(K, Math.floor(K / R)));
+  const w = new Float64Array(K + 1);
+  for(let d = 1; d <= K; d++){
+    const rho = (d === 1) ? 1 / K : 1 / (d * (d - 1));
+    let tau = 0;
+    if(d < pivot) tau = R / (d * K);
+    else if(d === pivot) tau = R * Math.log(R / delta) / K;
+    w[d] = rho + tau;
+  }
+  let sum = 0;
+  for(let d = 1; d <= K; d++) sum += w[d];
+  const cdf = new Float64Array(K + 1);
+  let acc = 0;
+  for(let d = 1; d <= K; d++){ acc += w[d] / sum; cdf[d] = acc; }
+  cdf[K] = 1;
+  return cdf;
+}
+function sampleDegree(r, cdf){
+  let d = 1;
+  while(d < cdf.length - 1 && cdf[d] < r) d++;
+  return d;
+}
+// seed と次数から合成対象のチャンク番号集合を決定的に導出（送受信共通）
+function fountainIndices(seed, degree, K){
+  const rnd = mulberry32(seed);
+  const idxs = new Set();
+  const d = Math.min(degree, K);
+  while(idxs.size < d) idxs.add(Math.floor(rnd() * K));
+  return idxs;
+}
+
 //==================== screen wake lock ====================
 // モバイルで送受信中に画面がスリープすると転送が止まるため、可能なら画面を維持する
 let wakeLock=null;
@@ -11012,16 +11097,26 @@ document.addEventListener('visibilitychange', function(){
 // 画面サイズに応じた整数スケールを計算（非整数倍縮小によるぼやけを防ぐ）
 // モバイルでは1カラム表示になるため、実際の親要素幅を基準にする
 function calculateScale(moduleCount, margin, canvas){
-  const wrap = canvas && canvas.parentElement;
-  const containerW = (wrap && wrap.clientWidth) ? wrap.clientWidth : window.innerWidth * 0.45;
-  const available = Math.min(containerW, window.innerHeight * 0.7, 720);
+  let available;
+  if(isFullscreenQR()){
+    available = Math.min(window.innerWidth, window.innerHeight) - 24;
+  } else {
+    const wrap = canvas && canvas.parentElement;
+    const containerW = (wrap && wrap.clientWidth) ? wrap.clientWidth : window.innerWidth * 0.45;
+    available = Math.min(containerW, window.innerHeight * 0.7, 720);
+  }
   return Math.max(2, Math.floor(available / (moduleCount + margin * 2)));
 }
 
-function makeQRCanvas(byteArray, ecl, canvas, margin){
+// QRモデル（モジュール行列）の生成。生成コストが高いのでモデルは呼び出し側でキャッシュする。
+function makeQRModel(byteArray, ecl){
   const qr = qrcode(0, ecl);                 // 0 = auto version (1..40)
   qr.addData(bytesToLatin1(byteArray), 'Byte');
   qr.make();
+  return qr;
+}
+
+function drawQRModel(qr, canvas, margin){
   const count = qr.getModuleCount();
   const scale = calculateScale(count, margin, canvas);
   const size = (count + margin*2) * scale;
@@ -11037,7 +11132,7 @@ function makeQRCanvas(byteArray, ecl, canvas, margin){
 const tabSend=document.getElementById('tabSend'), tabRecv=document.getElementById('tabRecv');
 const sendView=document.getElementById('sendView'), recvView=document.getElementById('recvView');
 tabSend.onclick=function(){ tabSend.classList.add('active'); tabRecv.classList.remove('active'); sendView.classList.remove('hidden'); recvView.classList.add('hidden'); stopRecv(); };
-tabRecv.onclick=function(){ tabRecv.classList.add('active'); tabSend.classList.remove('active'); recvView.classList.remove('hidden'); sendView.classList.add('hidden'); stopSend(); initCameras(); };
+tabRecv.onclick=function(){ tabRecv.classList.add('active'); tabSend.classList.remove('active'); recvView.classList.remove('hidden'); sendView.classList.add('hidden'); stopSend(); exitFullscreen(); initCameras(); };
 
 //======================================================
 // SENDER
@@ -11048,12 +11143,16 @@ const chunkRange=document.getElementById('chunkRange'), chunkVal=document.getEle
 const intvRange=document.getElementById('intvRange'), intvVal=document.getElementById('intvVal');
 const eclSel=document.getElementById('eclSel'), startBtn=document.getElementById('startBtn'), stopBtn=document.getElementById('stopBtn');
 const repeatRange=document.getElementById('repeatRange'), repeatVal=document.getElementById('repeatVal');
+const repeatWrap=document.getElementById('repeatWrap');
 const sendModeSel=document.getElementById('sendModeSel');
 const prevFrameBtn=document.getElementById('prevFrameBtn'), nextFrameBtn=document.getElementById('nextFrameBtn'), manifestBtn=document.getElementById('manifestBtn');
+const fsBtn=document.getElementById('fsBtn');
 const qrCanvas=document.getElementById('qrCanvas'), frameLabel=document.getElementById('frameLabel'), sendStat=document.getElementById('sendStat');
+const qrWrap=document.getElementById('qrWrap'), fsLabel=document.getElementById('fsLabel'), fsExit=document.getElementById('fsExit');
 const sendGrid=document.getElementById('sendGrid'), sendGridMeta=document.getElementById('sendGridMeta');
 
 let fileBytes=null, fileName="", fileHashHex="", fileId=0;
+let sendBytes=null, sendFlags=0; // 実際に転送するバイト列（圧縮が効く場合は圧縮後）
 let sendTimer=null;
 let sendSession=null;
 let sendActive=false;
@@ -11093,18 +11192,25 @@ chunkRange.oninput=function(){ chunkVal.textContent=chunkRange.value; markCustom
 intvRange.oninput=function(){ intvVal.textContent=intvRange.value; markCustomPreset(); clearStaleSendSession(); };
 eclSel.onchange=function(){ markCustomPreset(); clearStaleSendSession(); };
 repeatRange.oninput=function(){ repeatVal.textContent=repeatRange.value; markCustomPreset(); clearStaleSendSession(); };
+
+function updateModeUI(){
+  repeatWrap.classList.toggle('hidden', sendModeSel.value==='manual');
+}
 sendModeSel.onchange=function(){
-  if(sendSession){
-    sendSession.mode=sendModeSel.value;
-    if(sendActive && sendSession.mode==='auto'){
-      scheduleAutoSend();
-    } else if(sendTimer){
-      clearTimeout(sendTimer); sendTimer=null;
-    }
+  updateModeUI();
+  if(!sendSession) return;
+  sendSession.mode=sendModeSel.value;
+  if(sendActive && sendSession.mode==='auto'){
+    if(!sendSession.currentAuto) nextAutoFrame();
+    renderSendCurrent();
+    scheduleAutoSend();
+  } else {
+    if(sendTimer){ clearTimeout(sendTimer); sendTimer=null; }
+    renderSendCurrent();
   }
 };
 
-function showFileMeta(name, size, hashHex){
+function showFileMeta(name, size, hashHex, sentSize, compressed){
   fileMeta.replaceChildren();
   const b = document.createElement('b');
   b.textContent = name;
@@ -11112,9 +11218,12 @@ function showFileMeta(name, size, hashHex){
   const hashSpan = document.createElement('span');
   hashSpan.className = 'hint';
   hashSpan.textContent = hashHex.slice(0,16) + '…';
+  const sizeText = compressed
+    ? ' — ' + size.toLocaleString() + ' バイト（送信 ' + sentSize.toLocaleString() + ' B・deflate圧縮）'
+    : ' — ' + size.toLocaleString() + ' バイト';
   fileMeta.append(
     b,
-    document.createTextNode(' — ' + size.toLocaleString() + ' バイト'),
+    document.createTextNode(sizeText),
     br,
     document.createTextNode('SHA-256: '),
     hashSpan
@@ -11133,28 +11242,30 @@ fileInput.onchange=async function(){
   const buf=await f.arrayBuffer();
   fileBytes=new Uint8Array(buf);
   fileName=f.name;
-  fileHashHex=await sha256Hex(buf);
+  fileHashHex=await sha256Hex(buf); // ハッシュは常に元ファイルに対して計算（受信側は展開後に照合）
   fileId=createFileId();
-  showFileMeta(fileName, fileBytes.length, fileHashHex);
+  sendBytes=fileBytes; sendFlags=0;
+  const comp=await deflateRaw(fileBytes);
+  if(comp && comp.length < fileBytes.length){
+    sendBytes=comp; sendFlags=FLAG_DEFLATE;
+  }
+  showFileMeta(fileName, fileBytes.length, fileHashHex, sendBytes.length, !!(sendFlags & FLAG_DEFLATE));
   startBtn.disabled=false;
 };
 
 function buildFrames(){
   const chunkSize=parseInt(chunkRange.value,10);
-  const total=Math.ceil(fileBytes.length/chunkSize) || 1;
-  if(fileBytes.length > MAX_FILE_SIZE){
-    throw new Error('ファイルサイズが上限（' + (MAX_FILE_SIZE/1024/1024).toFixed(0) + ' MB）を超えています');
-  }
+  const total=Math.max(1, Math.ceil(sendBytes.length/chunkSize));
   if(total > MAX_CHUNKS){
     throw new Error('チャンク数が上限（' + MAX_CHUNKS + '）を超えています。チャンクサイズを大きくするか、ファイルサイズを小さくしてください。');
   }
   const frames=[];
   const nameBytes=encodeFileNameWithinLimit(fileName);
   const hashBytes=hexToBytes(fileHashHex);
-  const man=[MAGIC0,MAGIC1,TYPE_MANIFEST, ...u32(fileId), ...u16(total), ...u32(fileBytes.length), ...hashBytes, nameBytes.length, ...nameBytes];
+  const man=[MAGIC0,MAGIC1,TYPE_MANIFEST, ...u32(fileId), ...u16(total), ...u16(chunkSize), sendFlags, ...u32(sendBytes.length), ...hashBytes, nameBytes.length, ...nameBytes];
   const manifest=Uint8Array.from(man);
   for(let i=0;i<total;i++){
-    const slice=fileBytes.subarray(i*chunkSize,(i+1)*chunkSize);
+    const slice=sendBytes.subarray(i*chunkSize,(i+1)*chunkSize);
     const head=[MAGIC0,MAGIC1,TYPE_DATA, ...u32(fileId), ...u16(i)];
     const fr=new Uint8Array(head.length+slice.length);
     fr.set(head,0); fr.set(slice,head.length);
@@ -11163,22 +11274,14 @@ function buildFrames(){
   return {manifest, frames, total, chunkSize};
 }
 
-function buildPlaylist(manifest, frames){
-  const playlist=[]; const EVERY=12;
-  playlist.push({m:true, payload:manifest});
-  for(let i=0;i<frames.length;i++){
-    playlist.push({m:false, idx:i, payload:frames[i]});
-    if((i+1)%EVERY===0) playlist.push({m:true,payload:manifest});
-  }
-  return playlist;
-}
-
 function clearSendGrid(){
   sendGrid.replaceChildren();
   sendGridMeta.textContent='';
-  frameLabel.textContent='';
   sendStat.textContent='';
   sendSession=null;
+  clearJump();
+  setFrameLabelBase('');
+  exitFullscreen();
   setManualControlsEnabled(false);
 }
 
@@ -11196,6 +11299,7 @@ function setManualControlsEnabled(enabled){
   prevFrameBtn.disabled=!enabled;
   nextFrameBtn.disabled=!enabled;
   manifestBtn.disabled=!enabled;
+  fsBtn.disabled=!enabled;
 }
 
 function setupSendGrid(total){
@@ -11208,7 +11312,7 @@ function setupSendGrid(total){
     d.className='cell clickable';
     d.id='sc'+i;
     d.title='チャンク ' + (i+1);
-    d.onclick=function(){ showSendChunk(i); };
+    d.onclick=function(){ jumpToChunk(i); };
     sendGrid.appendChild(d);
   }
 }
@@ -11223,25 +11327,27 @@ function updateSendGridCurrent(idx){
 
 function createSendSession(){
   const framesData=buildFrames();
-  const playlist=buildPlaylist(framesData.manifest, framesData.frames);
-  const chunkToPlaylistIndex=new Map();
-  playlist.forEach(function(item, i){
-    if(!item.m && !chunkToPlaylistIndex.has(item.idx)) chunkToPlaylistIndex.set(item.idx, i);
-  });
   sendSession={
+    fileId:fileId,
     manifest:framesData.manifest,
     frames:framesData.frames,
     total:framesData.total,
     chunkSize:framesData.chunkSize,
-    playlist:playlist,
-    chunkToPlaylistIndex:chunkToPlaylistIndex,
     ecl:eclSel.value,
     intv:parseInt(intvRange.value,10),
     repeat:parseInt(repeatRange.value,10),
     mode:sendModeSel.value,
-    p:0,
+    p:0,                       // 手動モードの位置（0=マニフェスト, 1..total=チャンク）
     pass:0,
-    repeatPos:0
+    repeatPos:0,
+    seedBase:createFileId(),   // ファウンテン符号のシード起点
+    fountainCount:0,
+    autoFrameCount:0,
+    dataPassPos:0,             // システマティック一巡（素のチャンク送出）の位置
+    cdf:buildDegreeCDF(framesData.total),
+    currentAuto:null,
+    models:new Map(),          // 手動チャンクQRモデルのキャッシュ（④）
+    manifestModel:null
   };
   setupSendGrid(sendSession.total);
   sendGridMeta.textContent='全 ' + sendSession.total + ' チャンク。セルをクリックすると対応するQRを表示します。';
@@ -11260,15 +11366,18 @@ startBtn.onclick=function(){
   acquireWakeLock();
   setSendSettingsDisabled(true);
   setManualControlsEnabled(true);
-  renderSendCurrent();
   if(session.mode==='auto'){
-    advanceAutoSend();
+    nextAutoFrame();
+    renderSendCurrent();
     scheduleAutoSend();
+  } else {
+    renderSendCurrent(); // p=0 → まずマニフェストを表示
   }
 };
 stopBtn.onclick=stopSend;
 function stopSend(){
   if(sendTimer){ clearTimeout(sendTimer); sendTimer=null; }
+  stopHold();
   sendActive=false;
   if(!scanning) releaseWakeLock();
   stopBtn.classList.add('hidden'); startBtn.disabled=!fileBytes;
@@ -11276,106 +11385,168 @@ function stopSend(){
   setManualControlsEnabled(!!sendSession);
 }
 
-function renderSendCurrent(){
-  if(!sendSession) return;
-  const item=sendSession.playlist[sendSession.p];
-  let modCount=0, err=null;
-  try { modCount=makeQRCanvas(item.payload, sendSession.ecl, qrCanvas, QR_MARGIN); }
-  catch(e){ err=e; }
-  if(err){
-    frameLabel.textContent='⚠ チャンクが大きすぎてQRに収まりません。チャンクサイズを下げてください。';
-    stopSend(); return;
+//---------- フレーム生成（自動モード） ----------
+function buildFountainFrame(){
+  const s=sendSession;
+  const seed=(s.seedBase + s.fountainCount) >>> 0;
+  // 次数サンプリング用とインデックス導出用でPRNG系列を分ける
+  const degRnd=mulberry32((seed ^ 0x9E3779B9) >>> 0);
+  const degree=sampleDegree(degRnd(), s.cdf);
+  const idxs=fountainIndices(seed, degree, s.total);
+  const payload=new Uint8Array(s.chunkSize);
+  for(const i of idxs){
+    xorInto(payload, sendBytes.subarray(i*s.chunkSize, (i+1)*s.chunkSize));
   }
-  const repeatLabel = sendSession.mode==='auto' && sendSession.repeat > 1
-    ? ' ・ 表示 ' + (sendSession.repeatPos + 1) + '/' + sendSession.repeat
-    : '';
-  frameLabel.textContent = item.m
-    ? 'マニフェスト（version≈' + Math.round((modCount-17)/4) + ' / ' + modCount + 'x' + modCount + '）' + repeatLabel
-    : 'チャンク ' + (item.idx+1) + ' / ' + sendSession.total + '（' + modCount + 'x' + modCount + '）' + repeatLabel;
-  updateSendGridCurrent(item.m ? null : item.idx);
-  const onePassSec = sendSession.playlist.length * sendSession.intv * sendSession.repeat / 1000;
-  sendStat.replaceChildren(
-    document.createTextNode('全 '),
-    Object.assign(document.createElement('b'), {textContent: String(sendSession.total)}),
-    document.createTextNode(' チャンク・'),
-    Object.assign(document.createElement('b'), {textContent: String(sendSession.chunkSize)}),
-    document.createTextNode(' B/枚 ・ '),
-    Object.assign(document.createElement('b'), {textContent: sendSession.mode==='auto' ? '自動' : '手動'}),
-    document.createTextNode(' ・ 連続表示 '),
-    Object.assign(document.createElement('b'), {textContent: String(sendSession.repeat)}),
-    document.createTextNode(' 回 ・ 周回 '),
-    Object.assign(document.createElement('b'), {textContent: String(sendSession.pass)}),
-    document.createTextNode(' ・ 1周 ≈ '),
-    Object.assign(document.createElement('b'), {textContent: onePassSec.toFixed(1)}),
-    document.createTextNode(' 秒')
-  );
+  const head=[MAGIC0,MAGIC1,TYPE_FOUNTAIN, ...u32(s.fileId), ...u32(seed), ...u16(degree)];
+  const fr=new Uint8Array(head.length + s.chunkSize);
+  fr.set(head,0); fr.set(payload,head.length);
+  s.fountainCount++;
+  return {kind:'fountain', payload:fr, degree:degree, n:s.fountainCount};
 }
 
-function advanceAutoSend(){
-  if(!sendSession) return;
-  sendSession.repeatPos++;
-  if(sendSession.repeatPos>=sendSession.repeat){
-    sendSession.repeatPos=0;
-    moveSendPlaylist(1);
+// システマティック方式: まず全チャンクを素のデータフレームで一巡し（損失ゼロなら
+// ちょうどK枚で完了）、以降はコード化フレームで欠落分だけを補完する。
+function nextAutoFrame(){
+  const s=sendSession;
+  if(s.autoFrameCount % AUTO_MANIFEST_EVERY === 0){
+    s.currentAuto={kind:'manifest', payload:s.manifest};
+  } else if(s.dataPassPos < s.total){
+    const i=s.dataPassPos++;
+    s.currentAuto={kind:'chunk', idx:i, payload:s.frames[i]};
+  } else {
+    s.currentAuto=buildFountainFrame();
   }
-}
-
-function moveSendPlaylist(delta){
-  if(!sendSession) return;
-  const len=sendSession.playlist.length;
-  const before=sendSession.p;
-  sendSession.p=(sendSession.p + delta + len) % len;
-  if(delta>0 && before>sendSession.p) sendSession.pass++;
-  if(delta<0 && before<sendSession.p && sendSession.pass>0) sendSession.pass--;
-  sendSession.repeatPos=0;
+  s.autoFrameCount++;
 }
 
 function scheduleAutoSend(){
   if(sendTimer){ clearTimeout(sendTimer); sendTimer=null; }
   if(!sendSession || !sendActive || sendSession.mode!=='auto') return;
   sendTimer=setTimeout(function(){
+    sendSession.repeatPos++;
+    if(sendSession.repeatPos>=sendSession.repeat){
+      sendSession.repeatPos=0;
+      nextAutoFrame();
+    }
     renderSendCurrent();
-    advanceAutoSend();
     scheduleAutoSend();
   }, sendSession.intv);
 }
 
+//---------- 手動ナビゲーション ----------
+function manualLen(){ return sendSession.total + 1; } // 先頭はマニフェスト
+function manualCurrent(){
+  const s=sendSession;
+  if(s.p===0) return {kind:'manifest', payload:s.manifest};
+  return {kind:'chunk', idx:s.p-1, payload:s.frames[s.p-1]};
+}
 function switchToManualDisplay(){
   if(!sendSession) return;
   sendSession.mode='manual';
   sendModeSel.value='manual';
+  updateModeUI();
   if(sendTimer){ clearTimeout(sendTimer); sendTimer=null; }
 }
-
-function showSendChunk(idx){
+function manualStep(delta){
   if(!sendSession) return;
-  const p=sendSession.chunkToPlaylistIndex.get(idx);
-  if(p===undefined) return;
   switchToManualDisplay();
-  sendSession.p=p;
-  sendSession.repeatPos=0;
+  const len=manualLen();
+  const before=sendSession.p;
+  sendSession.p=(sendSession.p + delta + len) % len;
+  if(delta>0 && before>sendSession.p) sendSession.pass++;
   renderSendCurrent();
 }
-
-prevFrameBtn.onclick=function(){
+function jumpToChunk(idx){
   if(!sendSession) return;
+  if(idx<0 || idx>=sendSession.total) return;
   switchToManualDisplay();
-  moveSendPlaylist(-1);
+  sendSession.p=idx+1;
   renderSendCurrent();
-};
-nextFrameBtn.onclick=function(){
-  if(!sendSession) return;
-  switchToManualDisplay();
-  moveSendPlaylist(1);
-  renderSendCurrent();
-};
-manifestBtn.onclick=function(){
+}
+function showManifestFrame(){
   if(!sendSession) return;
   switchToManualDisplay();
   sendSession.p=0;
-  sendSession.repeatPos=0;
   renderSendCurrent();
-};
+}
+
+prevFrameBtn.onclick=function(){ manualStep(-1); };
+nextFrameBtn.onclick=function(){ manualStep(1); };
+manifestBtn.onclick=showManifestFrame;
+
+//---------- レンダリング ----------
+function getModelFor(cur){
+  const s=sendSession;
+  if(cur.kind==='manifest'){
+    if(!s.manifestModel) s.manifestModel=makeQRModel(cur.payload, s.ecl);
+    return s.manifestModel;
+  }
+  if(cur.kind==='chunk'){
+    let m=s.models.get(cur.idx);
+    if(!m){ m=makeQRModel(cur.payload, s.ecl); s.models.set(cur.idx, m); }
+    return m;
+  }
+  // ファウンテンフレームは使い捨てだが、連続表示中の再生成を避けるためフレーム自身に持たせる
+  if(!cur.model) cur.model=makeQRModel(cur.payload, s.ecl);
+  return cur.model;
+}
+
+let frameLabelBase='';
+function setFrameLabelBase(text){ frameLabelBase=text; refreshFrameLabels(); }
+function refreshFrameLabels(){
+  const suffix = jumpBuffer ? ' ｜ ジャンプ先: ' + jumpBuffer + '（Enterで移動）' : '';
+  frameLabel.textContent=frameLabelBase + suffix;
+  fsLabel.textContent=frameLabelBase + suffix;
+}
+
+function renderSendCurrent(){
+  if(!sendSession) return;
+  const s=sendSession;
+  const cur = (s.mode==='auto' && s.currentAuto) ? s.currentAuto : manualCurrent();
+  let count=0;
+  try{
+    const model=getModelFor(cur);
+    count=drawQRModel(model, qrCanvas, QR_MARGIN);
+  }catch(e){
+    setFrameLabelBase('⚠ チャンクが大きすぎてQRに収まりません。チャンクサイズを下げてください。');
+    stopSend(); return;
+  }
+  const repeatLabel = s.mode==='auto' && s.repeat > 1
+    ? ' ・ 表示 ' + (s.repeatPos + 1) + '/' + s.repeat
+    : '';
+  let label;
+  if(cur.kind==='manifest'){
+    label='マニフェスト（' + count + 'x' + count + '）' + repeatLabel;
+  } else if(cur.kind==='chunk'){
+    label='チャンク ' + (cur.idx+1) + ' / ' + s.total + '（' + count + 'x' + count + '）' + (s.mode==='auto' ? repeatLabel : '');
+  } else {
+    label='コード化フレーム #' + cur.n + '（次数 ' + cur.degree + ' ・ ' + count + 'x' + count + '）' + repeatLabel;
+  }
+  setFrameLabelBase(label);
+  updateSendGridCurrent(cur.kind==='chunk' ? cur.idx : null);
+  updateSendStat(cur);
+}
+
+function updateSendStat(cur){
+  const s=sendSession;
+  sendStat.replaceChildren();
+  function add(text, bold){
+    if(bold){ sendStat.appendChild(Object.assign(document.createElement('b'), {textContent:text})); }
+    else { sendStat.appendChild(document.createTextNode(text)); }
+  }
+  add('全 '); add(String(s.total), true); add(' チャンク・');
+  add(String(s.chunkSize), true); add(' B/枚 ・ ');
+  if(s.mode==='auto'){
+    add('自動（コード化）', true);
+    add(' ・ 送出 '); add(String(s.autoFrameCount), true); add(' 枚');
+    add(' ・ 完了目安 ≈ '); add(String(Math.ceil(s.total*1.1)+Math.ceil(s.total/AUTO_MANIFEST_EVERY)), true); add(' 枚');
+  } else {
+    add('手動', true);
+    add(' ・ 位置 ');
+    add(cur.kind==='chunk' ? (cur.idx+1) + ' / ' + s.total : 'マニフェスト', true);
+    if(s.pass>0){ add(' ・ 周回 '); add(String(s.pass), true); }
+  }
+}
 
 // 画面回転・ウィンドウリサイズ時に表示中QRを最適サイズで再描画
 let resizeTimer=null;
@@ -11387,6 +11558,133 @@ window.addEventListener('resize', function(){
   }, 200);
 });
 
+//---------- キーボード操作 ----------
+let jumpBuffer='', jumpTimer=null;
+let holdDelayTimer=null, holdRepeatTimer=null;
+
+function clearJump(){
+  jumpBuffer='';
+  if(jumpTimer){ clearTimeout(jumpTimer); jumpTimer=null; }
+  refreshFrameLabels();
+}
+function pushJumpDigit(d){
+  if(jumpBuffer.length>=4) return;
+  jumpBuffer+=d;
+  if(jumpTimer) clearTimeout(jumpTimer);
+  jumpTimer=setTimeout(clearJump, 3000);
+  refreshFrameLabels();
+}
+function commitJump(){
+  if(!jumpBuffer) return;
+  const n=parseInt(jumpBuffer,10);
+  clearJump();
+  if(sendSession && n>=1 && n<=sendSession.total) jumpToChunk(n-1);
+}
+function stopHold(){
+  if(holdDelayTimer){ clearTimeout(holdDelayTimer); holdDelayTimer=null; }
+  if(holdRepeatTimer){ clearInterval(holdRepeatTimer); holdRepeatTimer=null; }
+}
+
+function sendKeysActive(){ return !!sendSession && !sendView.classList.contains('hidden'); }
+
+window.addEventListener('keydown', function(e){
+  if(!sendKeysActive()) return;
+  const tag=e.target && e.target.tagName;
+  if(tag==='INPUT' || tag==='SELECT' || tag==='TEXTAREA') return;
+  if(tag==='BUTTON' && (e.key===' ' || e.key==='Enter')) return; // フォーカス中ボタンの標準動作を優先
+  switch(e.key){
+    case 'ArrowRight':
+      e.preventDefault(); manualStep(1); break;
+    case 'ArrowLeft':
+      e.preventDefault(); manualStep(-1); break;
+    case ' ':
+      e.preventDefault();
+      if(e.repeat) break;
+      manualStep(1);
+      // 長押しで連続送り（表示間隔スライダーの値を周期に使う）
+      stopHold();
+      holdDelayTimer=setTimeout(function(){
+        holdRepeatTimer=setInterval(function(){ manualStep(1); }, Math.max(80, parseInt(intvRange.value,10)));
+      }, 450);
+      break;
+    case 'Home':
+      e.preventDefault(); jumpToChunk(0); break;
+    case 'End':
+      e.preventDefault(); jumpToChunk(sendSession.total-1); break;
+    case 'm': case 'M':
+      e.preventDefault(); showManifestFrame(); break;
+    case 'f': case 'F':
+      e.preventDefault(); toggleFullscreen(); break;
+    case 'Enter':
+      e.preventDefault(); commitJump(); break;
+    case 'Escape':
+      clearJump(); break;
+    default:
+      if(e.key.length===1 && e.key>='0' && e.key<='9'){
+        e.preventDefault(); pushJumpDigit(e.key);
+      }
+  }
+});
+window.addEventListener('keyup', function(e){ if(e.key===' ') stopHold(); });
+window.addEventListener('blur', stopHold);
+
+//---------- 全画面表示 ----------
+function isFullscreenQR(){
+  return document.fullscreenElement===qrWrap || qrWrap.classList.contains('pseudo-full');
+}
+function syncFsUI(){
+  qrWrap.classList.toggle('fs-active', isFullscreenQR());
+  if(sendSession) renderSendCurrent();
+}
+function enterFullscreen(){
+  if(qrWrap.requestFullscreen){
+    // iOS Safari 等 requestFullscreen が使えない環境は固定配置のオーバーレイで代替
+    qrWrap.requestFullscreen().catch(function(){ qrWrap.classList.add('pseudo-full'); syncFsUI(); });
+  } else {
+    qrWrap.classList.add('pseudo-full'); syncFsUI();
+  }
+}
+function exitFullscreen(){
+  if(document.fullscreenElement===qrWrap && document.exitFullscreen){
+    document.exitFullscreen().catch(function(){});
+  }
+  qrWrap.classList.remove('pseudo-full');
+  syncFsUI();
+}
+function toggleFullscreen(){
+  if(!sendSession) return;
+  if(isFullscreenQR()) exitFullscreen(); else enterFullscreen();
+}
+document.addEventListener('fullscreenchange', syncFsUI);
+fsBtn.onclick=toggleFullscreen;
+fsExit.onclick=function(e){ e.stopPropagation(); exitFullscreen(); };
+
+// 全画面中のタップ / スワイプ操作（左1/3=前へ, 右1/3=次へ, 横スワイプ=前後）
+let touchStartX=null, suppressClick=false;
+qrWrap.addEventListener('touchstart', function(e){
+  if(!isFullscreenQR()) return;
+  if(e.touches.length===1) touchStartX=e.touches[0].clientX;
+});
+qrWrap.addEventListener('touchend', function(e){
+  if(!isFullscreenQR() || touchStartX===null) return;
+  const dx=e.changedTouches[0].clientX - touchStartX;
+  touchStartX=null;
+  if(Math.abs(dx)>40){
+    suppressClick=true;
+    manualStep(dx<0 ? 1 : -1);
+  }
+});
+qrWrap.addEventListener('click', function(e){
+  if(!isFullscreenQR()) return;
+  if(suppressClick){ suppressClick=false; return; }
+  if(e.target===fsExit) return;
+  const w=qrWrap.clientWidth;
+  if(e.clientX < w/3) manualStep(-1);
+  else if(e.clientX > w*2/3) manualStep(1);
+});
+
+updateModeUI();
+
 //======================================================
 // RECEIVER
 //======================================================
@@ -11394,12 +11692,48 @@ const camSel=document.getElementById('camSel'), camStart=document.getElementById
 const scanSizeSel=document.getElementById('scanSizeSel');
 const video=document.getElementById('video'), recvStat=document.getElementById('recvStat'), recvMeta=document.getElementById('recvMeta');
 const grid=document.getElementById('grid'), scanStat=document.getElementById('scanStat'), dlArea=document.getElementById('dlArea');
+const missingWrap=document.getElementById('missingWrap');
 const scanCanvas=document.createElement('canvas'), scanCtx=scanCanvas.getContext('2d',{willReadFrequently:true});
 
 let stream=null, scanning=false, rafId=null;
 let rcv=null;
 let downloadUrl=null;
 let scanStats=null;
+
+//---------- デコード基盤（② Web Worker 化） ----------
+// jsQR は data block（#jsqrlib）から Worker を生成して実行し、メインスレッドを塞がない。
+// Worker が使えない環境ではメインスレッドで直接実行するフォールバックに切り替える。
+let decodeWorker=null, decodeBusy=false, decodeSync=false, jsQRfn=null;
+
+function setupSyncDecode(src){
+  decodeSync=true;
+  if(!jsQRfn){
+    (0, eval)(src);
+    jsQRfn=window.jsQR;
+  }
+}
+function ensureDecoder(){
+  if(decodeWorker || decodeSync) return;
+  const src=document.getElementById('jsqrlib').textContent;
+  try{
+    const glue='\nself.onmessage=function(e){var d=e.data;' +
+      'var r=jsQR(new Uint8ClampedArray(d.buf), d.w, d.h, {inversionAttempts:"dontInvert"});' +
+      'self.postMessage(r && r.binaryData && r.binaryData.length ? {bin:Uint8Array.from(r.binaryData)} : {bin:null});};';
+    const url=URL.createObjectURL(new Blob([src, glue], {type:'text/javascript'}));
+    decodeWorker=new Worker(url);
+    decodeWorker.onmessage=function(ev){
+      decodeBusy=false;
+      if(ev.data && ev.data.bin) processDecoded(ev.data.bin);
+    };
+    decodeWorker.onerror=function(){
+      try{ decodeWorker.terminate(); }catch(_){ }
+      decodeWorker=null; decodeBusy=false;
+      setupSyncDecode(src);
+    };
+  }catch(e){
+    setupSyncDecode(src);
+  }
+}
 
 function clearDownload(){
   if(downloadUrl){ URL.revokeObjectURL(downloadUrl); downloadUrl=null; }
@@ -11462,6 +11796,7 @@ camStart.onclick=async function(){
     stream=await navigator.mediaDevices.getUserMedia(constraints);
     video.srcObject=stream; await video.play();
     await initCameras();
+    ensureDecoder();
     camStart.classList.add('hidden'); camStop.classList.remove('hidden');
     scanSizeSel.disabled=true;
     scanning=true;
@@ -11501,6 +11836,7 @@ function resetReceive(){
   grid.replaceChildren();
   clearDownload();
   recvMeta.textContent='';
+  missingWrap.textContent='';
   resetScanStats();
 }
 
@@ -11512,6 +11848,7 @@ function resetScanStats(){
     newChunks: 0,
     duplicates: 0,
     manifests: 0,
+    coded: 0,
     lastChunk: null
   };
   scanStat.textContent='読取 0 / 試行 0 ・ 新規 0 ・ 重複 0 ・ マニフェスト 0';
@@ -11526,6 +11863,7 @@ function updateScanStat(){
     ' ・ 新規 ' + scanStats.newChunks +
     ' ・ 重複 ' + scanStats.duplicates +
     ' ・ マニフェスト ' + scanStats.manifests +
+    (scanStats.coded ? ' ・ 符号化保留 ' + scanStats.coded : '') +
     ' ・ ' + cps.toFixed(2) + ' chunks/s' +
     ' ・ 経過 ' + elapsedSec.toFixed(1) + ' 秒' +
     (scanStats.lastChunk !== null ? ' ・ 最終チャンク ' + (scanStats.lastChunk + 1) : '');
@@ -11535,47 +11873,130 @@ function parseManifest(bytes){
   if(bytes.length < MANIFEST_FIXED_LENGTH){
     throw new Error('マニフェストが短すぎます');
   }
-  const fileId  = rd32(bytes, 3);
-  const total   = rd16(bytes, 7);
-  const size    = rd32(bytes, 9);
-  const nameLength = bytes[45];
+  const fileId    = rd32(bytes, 3);
+  const total     = rd16(bytes, 7);
+  const chunkSize = rd16(bytes, 9);
+  const flags     = bytes[11];
+  const size      = rd32(bytes, 12);
+  const nameLength = bytes[48];
   if(total < 1 || total > MAX_CHUNKS){
     throw new Error('チャンク数が許容範囲外です');
+  }
+  if(chunkSize < 1 || chunkSize > MAX_CHUNK_SIZE){
+    throw new Error('チャンクサイズが許容範囲外です');
   }
   if(size > MAX_FILE_SIZE){
     throw new Error('ファイルサイズが上限を超えています');
   }
+  if(total !== Math.max(1, Math.ceil(size / chunkSize))){
+    throw new Error('チャンク数とサイズが矛盾しています');
+  }
   if(nameLength > MAX_FILE_NAME_BYTES || bytes.length !== MANIFEST_FIXED_LENGTH + nameLength){
     throw new Error('ファイル名長が不正です');
   }
-  const hashHex = [...bytes.slice(13,45)].map(function(b){ return b.toString(16).padStart(2,'0'); }).join('');
-  const name    = utf8Decode(bytes.slice(46, 46 + nameLength));
-  return {fileId:fileId, total:total, size:size, hashHex:hashHex, name:name};
+  const hashHex = [...bytes.slice(16,48)].map(function(b){ return b.toString(16).padStart(2,'0'); }).join('');
+  const name    = utf8Decode(bytes.slice(49, 49 + nameLength));
+  return {fileId:fileId, total:total, chunkSize:chunkSize, flags:flags, size:size, hashHex:hashHex, name:name};
 }
 
 function isSameManifest(current, incoming){
   return (
-    current.fileId  === incoming.fileId  &&
-    current.total   === incoming.total   &&
-    current.size    === incoming.size    &&
-    current.hashHex === incoming.hashHex
+    current.fileId    === incoming.fileId    &&
+    current.total     === incoming.total     &&
+    current.chunkSize === incoming.chunkSize &&
+    current.flags     === incoming.flags     &&
+    current.size      === incoming.size      &&
+    current.hashHex   === incoming.hashHex
   );
 }
 
-function showReceiveMeta(name, size, total){
+function showReceiveMeta(name, size, total, flags){
   recvMeta.replaceChildren();
   const b = document.createElement('b');
   b.textContent = name;
-  recvMeta.append(b, document.createTextNode(' — ' + size.toLocaleString() + ' B ・ ' + total + ' チャンク'));
+  const tail = ' — ' + size.toLocaleString() + ' B ・ ' + total + ' チャンク' +
+    ((flags & FLAG_DEFLATE) ? ' ・ 圧縮転送' : '');
+  recvMeta.append(b, document.createTextNode(tail));
 }
 
-function setupRcv(fileId,total,size,hashHex,name){
-  rcv={fileId:fileId,total:total,size:size,hashHex:hashHex,name:name,chunks:new Array(total),got:new Set()};
+function setupRcv(m){
+  rcv={
+    fileId:m.fileId, total:m.total, chunkSize:m.chunkSize, flags:m.flags,
+    size:m.size, hashHex:m.hashHex, name:m.name,
+    chunks:new Array(m.total),   // 各要素は chunkSize に0パディングして保持
+    got:new Set(),
+    pendingCount:0,              // 未解決のコード化フレーム数
+    byIdx:new Map(),             // チャンク番号 -> そのチャンクを含む保留フレーム
+    seenSeeds:new Set(),
+    done:false
+  };
   grid.replaceChildren();
-  const cols=Math.ceil(Math.sqrt(total*1.6));
+  const cols=Math.ceil(Math.sqrt(m.total*1.6));
   grid.style.gridTemplateColumns='repeat(' + Math.min(cols,40) + ', 1fr)';
-  for(let i=0;i<total;i++){ const d=document.createElement('div'); d.className='cell'; d.id='c'+i; grid.appendChild(d); }
-  showReceiveMeta(name, size, total);
+  for(let i=0;i<m.total;i++){ const d=document.createElement('div'); d.className='cell'; d.id='c'+i; grid.appendChild(d); }
+  showReceiveMeta(m.name, m.size, m.total, m.flags);
+  missingWrap.textContent='';
+}
+
+//---------- ファウンテン復号（belief propagation / peeling） ----------
+function markCellGot(idx){
+  const cell=document.getElementById('c'+idx);
+  if(cell) cell.classList.add('got');
+}
+
+// チャンク idx を確定し、保留フレームへ連鎖的に代入して解ける限り解く
+function resolveChunk(idx, data){
+  if(rcv.got.has(idx)) return;
+  rcv.chunks[idx]=data; rcv.got.add(idx); markCellGot(idx);
+  const stack=[idx];
+  while(stack.length){
+    const j=stack.pop();
+    const list=rcv.byIdx.get(j);
+    if(!list) continue;
+    rcv.byIdx.delete(j);
+    for(const fr of list){
+      if(!fr.idxs.has(j)) continue;
+      xorInto(fr.data, rcv.chunks[j]);
+      fr.idxs.delete(j);
+      if(fr.idxs.size===1){
+        const k=fr.idxs.values().next().value;
+        fr.idxs.clear();
+        rcv.pendingCount--;
+        if(!rcv.got.has(k)){
+          rcv.chunks[k]=fr.data; rcv.got.add(k); markCellGot(k);
+          stack.push(k);
+        }
+      }
+    }
+  }
+}
+
+function addFountainFrame(seed, degree, payload){
+  const fr={ idxs:fountainIndices(seed, degree, rcv.total), data:Uint8Array.from(payload) };
+  // 既知チャンクを差し引く
+  for(const i of [...fr.idxs]){
+    if(rcv.got.has(i)){ xorInto(fr.data, rcv.chunks[i]); fr.idxs.delete(i); }
+  }
+  if(fr.idxs.size===0) return 'duplicate'; // 新情報なし
+  if(fr.idxs.size===1){
+    resolveChunk(fr.idxs.values().next().value, fr.data);
+    return 'newChunk';
+  }
+  if(rcv.pendingCount>=2000) return 'ignored'; // メモリ暴走対策の上限
+  rcv.pendingCount++;
+  for(const i of fr.idxs){
+    let list=rcv.byIdx.get(i);
+    if(!list){ list=[]; rcv.byIdx.set(i, list); }
+    list.push(fr);
+  }
+  return 'coded';
+}
+
+function checkComplete(){
+  if(rcv && !rcv.done && rcv.got.size===rcv.total){
+    rcv.done=true;
+    finalize();
+  }
 }
 
 function handleFrame(bytes){
@@ -11586,25 +12007,43 @@ function handleFrame(bytes){
     try { parsed=parseManifest(bytes); }
     catch(e){ return {type:'ignored'}; }
     if(!rcv || rcv.fileId!==parsed.fileId){
-      setupRcv(parsed.fileId, parsed.total, parsed.size, parsed.hashHex, parsed.name);
+      setupRcv(parsed);
     } else if(!isSameManifest(rcv, parsed)){
       recvStat.textContent='異常：同一IDで異なるマニフェストを受信しました。受信を中断します。';
       stopRecv();
       return {type:'ignored'};
     }
     return {type:'manifest'};
-  } else if(type===TYPE_DATA){
-    if(!rcv) return {type:'ignored'};
+  }
+  if(!rcv || rcv.done) return {type:'ignored'};
+  if(type===TYPE_DATA){
     if(bytes.length < DATA_HEADER_LENGTH) return {type:'ignored'};
     const fid=rd32(bytes,3); if(fid!==rcv.fileId) return {type:'ignored'};
     const idx=rd16(bytes,7);
     if(idx>=rcv.total) return {type:'ignored'};
+    const expected = idx===rcv.total-1 ? rcv.size-(rcv.total-1)*rcv.chunkSize : rcv.chunkSize;
+    const payload=bytes.subarray(DATA_HEADER_LENGTH);
+    if(payload.length!==expected) return {type:'ignored'};
     if(rcv.got.has(idx)) return {type:'duplicate', idx:idx};
-    rcv.chunks[idx]=bytes.slice(9);
-    rcv.got.add(idx);
-    const cell=document.getElementById('c'+idx); if(cell) cell.classList.add('got');
-    if(rcv.got.size===rcv.total) finalize();
+    const padded=new Uint8Array(rcv.chunkSize);
+    padded.set(payload);
+    resolveChunk(idx, padded);
+    checkComplete();
     return {type:'newChunk', idx:idx};
+  }
+  if(type===TYPE_FOUNTAIN){
+    if(bytes.length!==FOUNTAIN_HEADER_LENGTH+rcv.chunkSize) return {type:'ignored'};
+    const fid=rd32(bytes,3); if(fid!==rcv.fileId) return {type:'ignored'};
+    const seed=rd32(bytes,7);
+    const degree=rd16(bytes,11);
+    if(degree<1 || degree>rcv.total) return {type:'ignored'};
+    if(rcv.seenSeeds.has(seed)) return {type:'duplicate'};
+    rcv.seenSeeds.add(seed);
+    const before=rcv.got.size;
+    const res=addFountainFrame(seed, degree, bytes.subarray(FOUNTAIN_HEADER_LENGTH));
+    checkComplete();
+    if(rcv.got && rcv.got.size>before) return {type:'newChunk'};
+    return {type:res};
   }
   return {type:'ignored'};
 }
@@ -11621,46 +12060,94 @@ function updateRecvStat(){
     Object.assign(document.createElement('b'), {textContent: String(rcv.total)}),
     document.createTextNode(' チャンク（' + Math.floor(n/rcv.total*100) + '%）')
   );
+  updateMissing();
+}
+
+// ⑤ 未受信チャンク番号の一覧（1始まり）。手動送信時に送信側へ伝えるためのもの。
+function updateMissing(){
+  if(!rcv || rcv.done || rcv.got.size===0 || rcv.got.size===rcv.total){
+    missingWrap.textContent='';
+    return;
+  }
+  const missing=[];
+  for(let i=0;i<rcv.total && missing.length<40;i++){
+    if(!rcv.got.has(i)) missing.push(i+1);
+  }
+  const remaining=(rcv.total-rcv.got.size)-missing.length;
+  missingWrap.textContent='未受信: ' + missing.join(', ') + (remaining>0 ? ' …他 ' + remaining + ' 件' : '');
 }
 
 async function finalize(){
   scanning=false; if(rafId){ cancelAnimationFrame(rafId); rafId=null; }
   recvStat.textContent='全チャンク受信。検証中…';
-  let totalLen=0; rcv.chunks.forEach(function(c){ totalLen+=c.length; });
-  const out=new Uint8Array(totalLen); let off=0;
-  for(let i=0;i<rcv.total;i++){ out.set(rcv.chunks[i],off); off+=rcv.chunks[i].length; }
-  const hex=await sha256Hex(out.buffer);
-  const hashMatches = hex === rcv.hashHex;
-  const sizeMatches = out.length === rcv.size;
+  const raw=new Uint8Array(rcv.total*rcv.chunkSize);
+  for(let i=0;i<rcv.total;i++) raw.set(rcv.chunks[i], i*rcv.chunkSize);
+  let body=raw.subarray(0, rcv.size);
+  let err=null;
+  if(rcv.flags & FLAG_DEFLATE){
+    if(typeof DecompressionStream === 'undefined'){
+      err='このブラウザは圧縮転送（deflate）の展開に対応していません。';
+    } else {
+      try{ body=await inflateRaw(body); }
+      catch(e){ err='圧縮データの展開に失敗しました。'; }
+    }
+  }
+  let hashMatches=false;
+  if(!err){
+    const hex=await sha256Hex(body);
+    hashMatches = hex === rcv.hashHex;
+  }
 
-  if(!hashMatches || !sizeMatches){
+  if(err || !hashMatches){
     const span = document.createElement('span');
     span.className = 'bad';
-    span.textContent = '⚠ 完了したが検証に失敗しました。ファイルは保存されません。送信側を再表示し、必要に応じてチャンクサイズや表示間隔を調整して再送してください。';
+    span.textContent = '⚠ ' + (err || '完了したが検証に失敗しました。') + ' ファイルは保存されません。送信側を再表示し、必要に応じてチャンクサイズを調整して再送してください。';
     recvStat.replaceChildren(span);
     stopRecv();
     return;
   }
 
-  const blob=new Blob([out],{type:'application/octet-stream'});
+  const blob=new Blob([body],{type:'application/octet-stream'});
   const url=URL.createObjectURL(blob);
   const link=createDownloadLink(url, rcv.name);
 
   const span = document.createElement('span');
   span.className = 'ok';
-  span.textContent = '✔ 完了・SHA-256 一致（' + out.length.toLocaleString() + ' B）';
+  span.textContent = '✔ 完了・SHA-256 一致（' + body.length.toLocaleString() + ' B）';
   recvStat.replaceChildren(span);
+  updateMissing();
 
   link.click();
   stopRecv();
 }
 
+function processDecoded(bin){
+  if(!scanning) return;
+  scanStats.decoded++;
+  const before = rcv ? rcv.got.size : 0;
+  const result=handleFrame(bin);
+  if(result.type==='manifest') scanStats.manifests++;
+  else if(result.type==='newChunk'){
+    scanStats.newChunks += Math.max(1, (rcv ? rcv.got.size : 0) - before);
+    if(result.idx!==undefined) scanStats.lastChunk=result.idx;
+  } else if(result.type==='duplicate'){
+    scanStats.duplicates++;
+    if(result.idx!==undefined) scanStats.lastChunk=result.idx;
+  } else if(result.type==='coded'){
+    scanStats.coded++;
+  }
+  updateRecvStat();
+  updateScanStat();
+}
+
 let lastScanAt=0;
-const SCAN_INTERVAL_MS=70;
+const SCAN_INTERVAL_MS=33;      // Worker使用時（デコードはWorkerで並行、取り込みのみの間隔）
+const SCAN_INTERVAL_SYNC_MS=70; // メインスレッド・フォールバック時
 
 function loopScan(timestamp){
   if(!scanning) return;
-  if(timestamp - lastScanAt >= SCAN_INTERVAL_MS && video.readyState===video.HAVE_ENOUGH_DATA){
+  const interval = decodeSync ? SCAN_INTERVAL_SYNC_MS : SCAN_INTERVAL_MS;
+  if(timestamp - lastScanAt >= interval && video.readyState===video.HAVE_ENOUGH_DATA && !decodeBusy){
     lastScanAt=timestamp;
     const vw=video.videoWidth, vh=video.videoHeight;
     if(vw && vh){
@@ -11672,25 +12159,20 @@ function loopScan(timestamp){
           sh=Math.round(vh*targetW/vw);
         }
       }
-      scanCanvas.width=sw; scanCanvas.height=sh;
+      // キャンバスの再アロケートを避けるため、サイズが変わったときだけ設定する
+      if(scanCanvas.width!==sw) scanCanvas.width=sw;
+      if(scanCanvas.height!==sh) scanCanvas.height=sh;
       scanCtx.drawImage(video,0,0,sw,sh);
       const img=scanCtx.getImageData(0,0,sw,sh);
       if(scanStats) scanStats.attempts++;
-      const code=jsQR(img.data, sw, sh, {inversionAttempts:'dontInvert'});
-      if(code && code.binaryData && code.binaryData.length){
-        if(scanStats) scanStats.decoded++;
-        const result=handleFrame(Uint8Array.from(code.binaryData));
-        if(scanStats){
-          if(result.type==='manifest') scanStats.manifests++;
-          else if(result.type==='newChunk'){
-            scanStats.newChunks++;
-            scanStats.lastChunk=result.idx;
-          } else if(result.type==='duplicate'){
-            scanStats.duplicates++;
-            scanStats.lastChunk=result.idx;
-          }
+      if(decodeSync){
+        const code=jsQRfn(img.data, sw, sh, {inversionAttempts:'dontInvert'});
+        if(code && code.binaryData && code.binaryData.length){
+          processDecoded(Uint8Array.from(code.binaryData));
         }
-        updateRecvStat();
+      } else {
+        decodeBusy=true;
+        decodeWorker.postMessage({buf:img.data.buffer, w:sw, h:sh}, [img.data.buffer]);
       }
       updateScanStat();
     }

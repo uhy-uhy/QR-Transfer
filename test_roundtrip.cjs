@@ -41,7 +41,7 @@ let pass=0, fail=0;
 for(const len of [13, 50, 200, 500, 800, 1200, 1500]){
   const bytes = new Uint8Array(len);
   for(let i=0;i<len;i++) bytes[i] = (i*7+13) & 0xff;  // varied bytes incl 0x00/0xff
-  bytes[0]=0x51; bytes[1]=0x54; bytes[2]=1;            // mimic our frame magic+type
+  bytes[0]=0x51; bytes[1]=0x55; bytes[2]=1;            // mimic our frame magic+type (v2)
   const r = roundtrip(bytes, 'M');
   console.log(`len=${len} ecl=M qrModules=${r.count} -> ${r.ok?'OK':'FAIL ('+r.reason+')'}`);
   r.ok ? pass++ : fail++;
