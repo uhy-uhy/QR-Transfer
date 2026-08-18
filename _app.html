@@ -404,6 +404,7 @@ let sendTimer=null;
 let sendSession=null;
 let sendActive=false;
 let applyingPreset=false;
+let fileSelectionGeneration=0;
 
 const PRESETS = {
   stable:   { chunk: 200, interval: 700, ecl: 'H', repeat: 3 },
@@ -478,26 +479,45 @@ function showFileMeta(name, size, hashHex, sentSize, compressed){
 }
 
 fileInput.onchange=async function(){
-  const f=fileInput.files[0]; if(!f){ return; }
+  const generation=++fileSelectionGeneration;
+  const f=fileInput.files[0];
   stopSend();
   clearSendGrid();
+  // 新しいファイルの準備中に、以前のファイルを表示開始できないよう送信状態を即座に破棄する。
+  fileBytes=null; fileName=''; fileHashHex=''; fileId=0;
+  sendBytes=null; sendFlags=0;
+  startBtn.disabled=true;
+  fileMeta.textContent=f ? 'ファイルを読み込んでいます…' : '';
+  if(!f) return;
   if(f.size > MAX_FILE_SIZE){
     fileMeta.textContent = 'ファイルサイズが上限（' + (MAX_FILE_SIZE/1024/1024).toFixed(0) + ' MB）を超えています。';
-    startBtn.disabled = true;
     return;
   }
-  const buf=await f.arrayBuffer();
-  fileBytes=new Uint8Array(buf);
-  fileName=f.name;
-  fileHashHex=await sha256Hex(buf); // ハッシュは常に元ファイルに対して計算（受信側は展開後に照合）
-  fileId=createFileId();
-  sendBytes=fileBytes; sendFlags=0;
-  const comp=await deflateRaw(fileBytes);
-  if(comp && comp.length < fileBytes.length){
-    sendBytes=comp; sendFlags=FLAG_DEFLATE;
+  try{
+    const buf=await f.arrayBuffer();
+    if(generation!==fileSelectionGeneration) return;
+    const nextFileBytes=new Uint8Array(buf);
+    const nextFileHashHex=await sha256Hex(buf); // ハッシュは常に元ファイルに対して計算（受信側は展開後に照合）
+    if(generation!==fileSelectionGeneration) return;
+    let nextSendBytes=nextFileBytes, nextSendFlags=0;
+    const comp=await deflateRaw(nextFileBytes);
+    if(generation!==fileSelectionGeneration) return;
+    if(comp && comp.length < nextFileBytes.length){
+      nextSendBytes=comp; nextSendFlags=FLAG_DEFLATE;
+    }
+    // すべての非同期処理が完了してから、送信状態をまとめて公開する。
+    fileBytes=nextFileBytes;
+    fileName=f.name;
+    fileHashHex=nextFileHashHex;
+    fileId=createFileId();
+    sendBytes=nextSendBytes;
+    sendFlags=nextSendFlags;
+    showFileMeta(fileName, fileBytes.length, fileHashHex, sendBytes.length, !!(sendFlags & FLAG_DEFLATE));
+    startBtn.disabled=false;
+  }catch(e){
+    if(generation!==fileSelectionGeneration) return;
+    fileMeta.textContent='ファイルの読み込みに失敗しました: ' + (e && e.message ? e.message : String(e));
   }
-  showFileMeta(fileName, fileBytes.length, fileHashHex, sendBytes.length, !!(sendFlags & FLAG_DEFLATE));
-  startBtn.disabled=false;
 };
 
 function buildFrames(){
@@ -602,6 +622,7 @@ function createSendSession(){
 }
 
 const QR_MARGIN = 4; // QRコード標準の4モジュールのクワイエットゾーン
+const MANUAL_QR_CACHE_LIMIT = 32;
 
 startBtn.onclick=function(){
   if(!fileBytes) return;
@@ -729,8 +750,24 @@ function getModelFor(cur){
     return s.manifestModel;
   }
   if(cur.kind==='chunk'){
+    // 自動モードのチャンクは一巡で使い捨てる。連続表示分だけ現在フレームに保持する。
+    if(s.mode==='auto'){
+      if(!cur.model) cur.model=makeQRModel(cur.payload, s.ecl);
+      return cur.model;
+    }
+    // 手動モードは直近のQRだけをLRU方式で保持し、長い転送でもメモリを制限する。
     let m=s.models.get(cur.idx);
-    if(!m){ m=makeQRModel(cur.payload, s.ecl); s.models.set(cur.idx, m); }
+    if(m){
+      s.models.delete(cur.idx);
+      s.models.set(cur.idx, m);
+    } else {
+      m=makeQRModel(cur.payload, s.ecl);
+      s.models.set(cur.idx, m);
+      if(s.models.size>MANUAL_QR_CACHE_LIMIT){
+        const oldest=s.models.keys().next().value;
+        s.models.delete(oldest);
+      }
+    }
     return m;
   }
   // ファウンテンフレームは使い捨てだが、連続表示中の再生成を避けるためフレーム自身に持たせる
