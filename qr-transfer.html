@@ -6,7 +6,7 @@
 <meta name="theme-color" content="#0f1115">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icon.svg" type="image/svg+xml">
-<title>QR ファイル転送 (オフライン)</title>
+<title>QR Transfer</title>
 <style>
   :root { --bg:#0f1115; --panel:#1a1d24; --fg:#e7e9ee; --mut:#9aa0ab; --acc:#4f8cff; --ok:#37c172; --bad:#e0556e; --bd:#2a2e38; }
   * { box-sizing:border-box; }
@@ -67,7 +67,7 @@
 </head>
 <body>
 <header>
-  <h1>📷 QR ファイル転送 <span class="badge">オフライン / ネットワーク不要</span></h1>
+  <h1>QR Transfer <span class="badge" id="verBadge"></span></h1>
   <div class="tabs">
     <button class="tab active" id="tabSend">送信（QR表示）</button>
     <button class="tab" id="tabRecv">受信（カメラ読取）</button>
@@ -80,7 +80,7 @@
     <div class="panel">
       <div class="row">
         <div class="col">
-          <label>送信するファイル（数KB～数百KB推奨）</label>
+          <label>送信するファイル（上限 32MB）</label>
           <input type="file" id="fileInput">
           <div id="fileMeta" class="hint" style="margin-top:8px"></div>
 
@@ -90,11 +90,12 @@
             <option value="stable">安定優先</option>
             <option value="standard" selected>標準</option>
             <option value="fast">速度優先</option>
+            <option value="capture">キャプチャ（HDMI取込等）</option>
           </select>
 
           <label>チャンクサイズ: <span class="val" id="chunkVal">400</span> バイト/枚
             <span class="hint">（小さいほどQRが読み取りやすいが枚数が増える）</span></label>
-          <input type="range" id="chunkRange" min="200" max="1800" step="50" value="400">
+          <input type="range" id="chunkRange" min="200" max="2900" step="50" value="400">
 
           <label>表示間隔: <span class="val" id="intvVal">500</span> ms/枚
             <span class="hint">（自動送り / Space 長押し時）</span></label>
@@ -146,6 +147,7 @@
       </div>
       <p class="hint">既定は手動モードです。「表示開始」の後、← → / Space キーでQRを切り替えながら受信側カメラに読ませてください。受信側に表示される「未受信」の番号は、数字キー+Enter で直接表示できます。</p>
       <p class="hint">自動モードは、まず全チャンクを一巡表示し、その後はコード化フレーム（ファウンテン符号）で補完します。コード化フレームはどれを拾っても復元に寄与するため、取りこぼしがあっても特定チャンクの再表示を待つ必要がありません。</p>
+      <p class="hint">HDMIキャプチャデバイス（GV-HUVC/S 等）経由で読み取らせる場合は、プリセット「キャプチャ（HDMI取込等）」を選んでください（自動モード・高密度・短間隔になります）。さらに速くしたい場合はチャンクサイズを最大 2900B まで上げられます（誤り訂正 L・受信側1080p推奨）。</p>
     </div>
   </section>
 
@@ -156,6 +158,11 @@
         <div class="col">
           <label>カメラ</label>
           <select id="camSel"></select>
+          <label>要求解像度（HDMIキャプチャ機器は1080p推奨）</label>
+          <select id="capResSel">
+            <option value="720" selected>1280×720（標準）</option>
+            <option value="1080">1920×1080（HDMIキャプチャ向け）</option>
+          </select>
           <label>解析解像度</label>
           <select id="scanSizeSel">
             <option value="native">カメラ解像度のまま</option>
@@ -181,6 +188,7 @@
       </div>
       <p class="hint">カメラ利用には secure context（https:// または localhost）が必要です。PCで <code>file://</code> から開いてカメラが起動しない場合は <code>python -m http.server</code> を実行し <code>http://localhost:8000/qr-transfer.html</code> を開いてください。スマホ（Android / iPhone）の場合は、PCで <code>python serve_https.py</code> を実行し、スマホのブラウザで <code>https://PCのIPアドレス:8443</code> を開いてください（初回は自己署名証明書の警告を「詳細設定」から承認）。</p>
       <p class="hint">「未受信」に表示された番号を送信側に伝え、送信側で数字キー+Enter（またはグリッドのセルをクリック）するとそのチャンクだけを表示できます。自動モードの場合はコード化フレームを拾い続けるだけで自動的に補完されます。</p>
+      <p class="hint">HDMIキャプチャデバイス（GV-HUVC/S 等）で送信側画面を取り込む場合は、カメラ一覧からキャプチャデバイスを選び、要求解像度を「1920×1080」にしてください（大きいQRの読取に必要）。カメラ選択と要求解像度は保存され、次回から自動で選ばれます。</p>
     </div>
   </section>
 
@@ -10951,13 +10959,18 @@ function findAlignmentPattern(matrix, alignmentPatternQuads, topRight, topLeft, 
 const MAGIC0 = 0x51, MAGIC1 = 0x55; // 'Q','U'
 const TYPE_MANIFEST = 0, TYPE_DATA = 1, TYPE_FOUNTAIN = 2;
 
+// アプリバージョン。メジャー番号＝プロトコル世代（v1='QT', v2='QU'）。
+// メジャーが異なるビルド間に互換性はない。送受信両側で同じメジャーを使うこと。
+const APP_VERSION = '2.1.0';
+document.getElementById('verBadge').textContent = 'v' + APP_VERSION;
+
 // Protocol limits (送受信共通)
 // マニフェスト: magic(2)+type(1)+fileId(4)+total(2)+chunkSize(2)+flags(1)+size(4)+hash(32)+nlen(1)
 const MANIFEST_FIXED_LENGTH  = 49;
 const DATA_HEADER_LENGTH     = 9;   // magic(2)+type(1)+fileId(4)+idx(2)
 const FOUNTAIN_HEADER_LENGTH = 13;  // magic(2)+type(1)+fileId(4)+seed(4)+degree(2)
-const MAX_CHUNKS        = 5000;
-const MAX_FILE_SIZE     = 8 * 1024 * 1024; // 8MB (MAX_CHUNKS x 1800B の上限に整合)
+const MAX_CHUNKS        = 20000;
+const MAX_FILE_SIZE     = 32 * 1024 * 1024; // 32MB (MAX_CHUNKS x 1800B の範囲内に整合)
 const MAX_FILE_NAME_BYTES = 255;
 const MAX_CHUNK_SIZE    = 4096;
 // flags ビット割当: bit0=deflate-raw圧縮。bit1以降は将来の拡張（ACKカメラモード等）用に予約。
@@ -11162,7 +11175,9 @@ let applyingPreset=false;
 const PRESETS = {
   stable:   { chunk: 200, interval: 700, ecl: 'H', repeat: 3 },
   standard: { chunk: 400, interval: 500, ecl: 'Q', repeat: 2 },
-  fast:     { chunk: 800, interval: 200, ecl: 'M', repeat: 1 }
+  fast:     { chunk: 800, interval: 200, ecl: 'M', repeat: 1 },
+  // HDMIキャプチャ（GV-HUVC/S等）経由: 光学的な読取失敗がほぼ無いため高密度・短間隔・自動送出
+  capture:  { chunk: 1800, interval: 120, ecl: 'L', repeat: 1, mode: 'auto' }
 };
 
 function markCustomPreset(){
@@ -11177,6 +11192,7 @@ function applyPreset(name){
   intvRange.value=p.interval; intvVal.textContent=String(p.interval);
   eclSel.value=p.ecl;
   repeatRange.value=p.repeat; repeatVal.textContent=String(p.repeat);
+  if(p.mode){ sendModeSel.value=p.mode; updateModeUI(); }
   applyingPreset=false;
   clearStaleSendSession();
 }
@@ -11727,10 +11743,22 @@ updateModeUI();
 //======================================================
 const camSel=document.getElementById('camSel'), camStart=document.getElementById('camStart'), camStop=document.getElementById('camStop');
 const scanSizeSel=document.getElementById('scanSizeSel');
+const capResSel=document.getElementById('capResSel');
 const video=document.getElementById('video'), recvStat=document.getElementById('recvStat'), recvMeta=document.getElementById('recvMeta');
 const grid=document.getElementById('grid'), scanStat=document.getElementById('scanStat'), dlArea=document.getElementById('dlArea');
 const missingWrap=document.getElementById('missingWrap');
 const scanCanvas=document.createElement('canvas'), scanCtx=scanCanvas.getContext('2d',{willReadFrequently:true});
+
+//---------- 受信設定の永続化（localStorage が使えない環境では黙って無効） ----------
+const PREF_CAM='qrt.camId', PREF_CAPRES='qrt.capRes';
+function loadPref(key){ try{ return window.localStorage.getItem(key); }catch(e){ return null; } }
+function savePref(key, val){ try{ window.localStorage.setItem(key, val); }catch(e){} }
+(function(){
+  const v=loadPref(PREF_CAPRES);
+  if(v==='720' || v==='1080') capResSel.value=v;
+})();
+capResSel.onchange=function(){ savePref(PREF_CAPRES, capResSel.value); };
+camSel.onchange=function(){ savePref(PREF_CAM, camSel.value); };
 
 let stream=null, scanning=false, rafId=null;
 let rcv=null;
@@ -11811,7 +11839,8 @@ async function initCameras(){
   try{
     const devs=await navigator.mediaDevices.enumerateDevices();
     const cams=devs.filter(function(d){ return d.kind==='videoinput'; });
-    const prev=camSel.value;
+    // セッション内の選択を優先し、無ければ前回保存したカメラを復元する
+    const prev=camSel.value || loadPref(PREF_CAM) || '';
     camSel.replaceChildren();
     // 既定は「自動」: モバイルで確実に背面カメラが選ばれるよう facingMode に任せる
     const auto=document.createElement('option');
@@ -11829,13 +11858,15 @@ camStart.onclick=async function(){
   }
   try{
     const constraints={ video: camSel.value ? {deviceId:{exact:camSel.value}} : {facingMode:{ideal:'environment'}} };
-    constraints.video.width={ideal:1280}; constraints.video.height={ideal:720};
+    if(capResSel.value==='1080'){ constraints.video.width={ideal:1920}; constraints.video.height={ideal:1080}; }
+    else { constraints.video.width={ideal:1280}; constraints.video.height={ideal:720}; }
     stream=await navigator.mediaDevices.getUserMedia(constraints);
     video.srcObject=stream; await video.play();
     await initCameras();
     ensureDecoder();
     camStart.classList.add('hidden'); camStop.classList.remove('hidden');
     scanSizeSel.disabled=true;
+    capResSel.disabled=true;
     scanning=true;
     acquireWakeLock();
     lastScanAt=0;
@@ -11865,6 +11896,7 @@ function stopRecv(){
   if(stream){ stream.getTracks().forEach(function(t){ t.stop(); }); stream=null; }
   camStart.classList.remove('hidden'); camStop.classList.add('hidden');
   scanSizeSel.disabled=false;
+  capResSel.disabled=false;
 }
 
 function resetReceive(){

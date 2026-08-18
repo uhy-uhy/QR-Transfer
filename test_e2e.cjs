@@ -99,6 +99,7 @@ elemFor('eclSel', 'select').value = 'Q';
 elemFor('presetSel', 'select').value = 'standard';
 elemFor('sendModeSel', 'select').value = 'manual';
 elemFor('scanSizeSel', 'select').value = '640';
+elemFor('capResSel', 'select').value = '720';
 elemFor('camSel', 'select').value = '';
 elemFor('startBtn', 'button').disabled = true;
 ['tabSend', 'tabRecv', 'stopBtn', 'prevFrameBtn', 'nextFrameBtn', 'manifestBtn', 'fsBtn', 'fsExit', 'camStart', 'camStop'].forEach(id => elemFor(id, 'button'));
@@ -361,6 +362,35 @@ async function run() {
       E('stopSend();');
       E('makeQRModel=__mqOrig;');
       E('chunkRange.value="400"; chunkRange.oninput();');
+    }
+
+    //---- 9. キャプチャプリセット: 設定一式＋自動モードへの切替 ----
+    {
+      E('presetSel.value="capture"; presetSel.onchange();');
+      check('preset capture: chunk 1800', E('chunkRange.value') === '1800' || E('chunkRange.value') === 1800);
+      check('preset capture: interval 120', String(E('intvRange.value')) === '120');
+      check('preset capture: ecl L', E('eclSel.value') === 'L');
+      check('preset capture: repeat 1', String(E('repeatRange.value')) === '1');
+      check('preset capture: switches to auto mode', E('sendModeSel.value') === 'auto');
+      // 最大チャンク（2900B・ECL L）でもQR生成→デコードが通ること
+      E('chunkRange.value="2900"; chunkRange.oninput();');
+      const data = randomBytes(2900);
+      await selectFile('big-chunk.bin', data);
+      E('sendModeSel.value="manual"; sendModeSel.onchange();');
+      beginReceive();
+      E('startBtn.onclick();');
+      const man = decodeCurrentQR();
+      check('capture: manifest decodes at max chunk', !!man);
+      if (man) feed(man);
+      E('manualStep(1);');
+      const bin = decodeCurrentQR();
+      check('capture: 2900B chunk QR decodes', !!bin);
+      if (bin) feed(bin);
+      const out = await receivedBytes();
+      check('capture: 2900B single-chunk file restored', eq(out, data));
+      E('stopSend();');
+      E('presetSel.value="standard"; presetSel.onchange();');
+      E('sendModeSel.value="manual"; sendModeSel.onchange();');
     }
   }
 

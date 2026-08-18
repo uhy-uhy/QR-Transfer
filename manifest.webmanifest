@@ -1,6 +1,6 @@
 {
-  "name": "QR ファイル転送",
-  "short_name": "QR転送",
+  "name": "QR Transfer",
+  "short_name": "QR Transfer",
   "description": "画面のQRコード連続表示とカメラ読取でファイルを転送するオフラインツール",
   "start_url": "./",
   "scope": "./",
