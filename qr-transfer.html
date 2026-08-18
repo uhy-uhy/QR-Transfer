@@ -11153,6 +11153,7 @@ const sendGrid=document.getElementById('sendGrid'), sendGridMeta=document.getEle
 
 let fileBytes=null, fileName="", fileHashHex="", fileId=0;
 let sendBytes=null, sendFlags=0; // 実際に転送するバイト列（圧縮が効く場合は圧縮後）
+let fileLoadToken=0;            // ファイル選択の世代。古い非同期読込の結果を破棄するために使う
 let sendTimer=null;
 let sendSession=null;
 let sendActive=false;
@@ -11230,25 +11231,49 @@ function showFileMeta(name, size, hashHex, sentSize, compressed){
   );
 }
 
+// 選択中ファイルの送信状態を破棄し、表示開始を無効にする
+function resetFileState(){
+  fileBytes=null; fileName=''; fileHashHex=''; fileId=0;
+  sendBytes=null; sendFlags=0;
+  startBtn.disabled=true;
+}
+
 fileInput.onchange=async function(){
-  const f=fileInput.files[0]; if(!f){ return; }
+  const token=++fileLoadToken;
+  const f=fileInput.files[0];
   stopSend();
   clearSendGrid();
+  // 新しいファイルの準備が完了するまで、以前のファイルを送信できない状態にする
+  resetFileState();
+  fileMeta.textContent = f ? 'ファイルを準備中…' : '';
+  if(!f) return;
   if(f.size > MAX_FILE_SIZE){
     fileMeta.textContent = 'ファイルサイズが上限（' + (MAX_FILE_SIZE/1024/1024).toFixed(0) + ' MB）を超えています。';
-    startBtn.disabled = true;
     return;
   }
-  const buf=await f.arrayBuffer();
-  fileBytes=new Uint8Array(buf);
-  fileName=f.name;
-  fileHashHex=await sha256Hex(buf); // ハッシュは常に元ファイルに対して計算（受信側は展開後に照合）
-  fileId=createFileId();
-  sendBytes=fileBytes; sendFlags=0;
-  const comp=await deflateRaw(fileBytes);
-  if(comp && comp.length < fileBytes.length){
-    sendBytes=comp; sendFlags=FLAG_DEFLATE;
+  // グローバル状態には一切触れず、ローカルに読込・ハッシュ・圧縮を済ませる
+  let loaded;
+  try{
+    const buf=await f.arrayBuffer();
+    const bytes=new Uint8Array(buf);
+    const hashHex=await sha256Hex(buf); // ハッシュは常に元ファイルに対して計算（受信側は展開後に照合）
+    const comp=await deflateRaw(bytes);
+    const useComp=!!(comp && comp.length < bytes.length);
+    loaded={bytes:bytes, hashHex:hashHex, sendBytes:useComp?comp:bytes, flags:useComp?FLAG_DEFLATE:0};
+  }catch(e){
+    if(token===fileLoadToken){
+      fileMeta.textContent='ファイルの読み込みに失敗しました: ' + (e && e.message ? e.message : String(e));
+    }
+    return; // resetFileState 済みなので安全な状態のまま
   }
+  // 待機中に別のファイルが選ばれていたら、この結果は破棄する
+  if(token!==fileLoadToken) return;
+  fileBytes=loaded.bytes;
+  fileName=f.name;
+  fileHashHex=loaded.hashHex;
+  fileId=createFileId();
+  sendBytes=loaded.sendBytes;
+  sendFlags=loaded.flags;
   showFileMeta(fileName, fileBytes.length, fileHashHex, sendBytes.length, !!(sendFlags & FLAG_DEFLATE));
   startBtn.disabled=false;
 };
@@ -11475,20 +11500,32 @@ nextFrameBtn.onclick=function(){ manualStep(1); };
 manifestBtn.onclick=showManifestFrame;
 
 //---------- レンダリング ----------
+const MANUAL_QR_CACHE_LIMIT = 24; // 手動モードで保持する直近QRモデル数の上限
+
 function getModelFor(cur){
   const s=sendSession;
   if(cur.kind==='manifest'){
     if(!s.manifestModel) s.manifestModel=makeQRModel(cur.payload, s.ecl);
     return s.manifestModel;
   }
-  if(cur.kind==='chunk'){
-    let m=s.models.get(cur.idx);
-    if(!m){ m=makeQRModel(cur.payload, s.ecl); s.models.set(cur.idx, m); }
-    return m;
+  if(cur.kind==='fountain' || s.mode==='auto'){
+    // 使い捨てフレーム（ファウンテン / 自動モードのシステマティック一巡）は、
+    // 連続表示中の再生成だけをフレーム自身で防ぎ、セッションへは蓄積しない
+    if(!cur.model) cur.model=makeQRModel(cur.payload, s.ecl);
+    return cur.model;
   }
-  // ファウンテンフレームは使い捨てだが、連続表示中の再生成を避けるためフレーム自身に持たせる
-  if(!cur.model) cur.model=makeQRModel(cur.payload, s.ecl);
-  return cur.model;
+  // 手動モード: 直近に表示したQRだけをLRUで保持し、大きいファイルでもメモリを制限する
+  let m=s.models.get(cur.idx);
+  if(m !== undefined){
+    s.models.delete(cur.idx); // 再挿入して最新扱いにする
+  } else {
+    m=makeQRModel(cur.payload, s.ecl);
+    if(s.models.size >= MANUAL_QR_CACHE_LIMIT){
+      s.models.delete(s.models.keys().next().value); // 最も古いものを追い出す
+    }
+  }
+  s.models.set(cur.idx, m);
+  return m;
 }
 
 let frameLabelBase='';

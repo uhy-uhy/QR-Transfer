@@ -133,11 +133,14 @@ python -m http.server 8000
 - `serve_https.py` - スマホ用HTTPS配信サーバ（自己署名証明書を自動生成）
 - `sw.js` / `manifest.webmanifest` / `icon.svg` - オフラインキャッシュ（PWA）用。https配信時のみ有効
 - `test_roundtrip.cjs` / `test_protocol.cjs` - Node検証スクリプト
+- `test_e2e.cjs` - カメラ無しE2Eテスト（アプリ実コードで QR生成→デコード→受信→復元 まで検証）
 
 ```bash
 python build.py
 node test_roundtrip.cjs
 node test_protocol.cjs
+node test_e2e.cjs                  # _app.html を検証
+node test_e2e.cjs qr-transfer.html # ビルド済みファイルを検証
 ```
 
 ## 制約
