@@ -79,7 +79,13 @@ function makeCanvas() {
         }
       }
     },
-    drawImage() {},
+    // 映像スタブ（__frame を持つ要素）からは実ピクセルをコピーする。受信ループの検証用
+    drawImage(src) {
+      if (src && typeof src.__frame === 'function') {
+        const f = src.__frame();
+        if (f.width === w && f.height === h) buf.set(f.data);
+      }
+    },
     getImageData(x, y, gw, gh) { return { data: buf, width: gw, height: gh }; }
   };
   el.getContext = () => ctx;
@@ -102,6 +108,7 @@ elemFor('scanSizeSel', 'select').value = '640';
 elemFor('capResSel', 'select').value = '720';
 elemFor('camSel', 'select').value = '';
 elemFor('startBtn', 'button').disabled = true;
+elemFor('pvFsBtn', 'button').disabled = true;
 ['tabSend', 'tabRecv', 'stopBtn', 'prevFrameBtn', 'nextFrameBtn', 'manifestBtn', 'fsBtn', 'fsExit', 'camStart', 'camStop'].forEach(id => elemFor(id, 'button'));
 elemFor('jsqrlib', 'script').textContent = '';
 
@@ -391,6 +398,102 @@ async function run() {
       E('stopSend();');
       E('presetSel.value="standard"; presetSel.onchange();');
       E('sendModeSel.value="manual"; sendModeSel.onchange();');
+    }
+
+    //---- 10/11. タブが裏にある状態（requestAnimationFrame が一切発火しない）でも受信が進む ----
+    // このサンドボックスの requestAnimationFrame はコールバックを呼ばないため、裏タブと同じ条件になる。
+    // 「カメラ映像」は送信側QRキャンバスのピクセルをそのまま返すスタブで代用する。
+    {
+      const v = byId.video;
+      v.HAVE_ENOUGH_DATA = 4; v.readyState = 4;
+      v.__frame = () => byId.qrCanvas.__pixels();
+      Object.defineProperty(v, 'videoWidth', { get: () => byId.qrCanvas.width, configurable: true });
+      Object.defineProperty(v, 'videoHeight', { get: () => byId.qrCanvas.height, configurable: true });
+      E('scanSizeSel.value="native";');
+      check('bg: scan drivers defined', E('typeof startScanDrivers==="function" && typeof scanTick==="function"'));
+
+      // 受信ループ（実コードの scanTick→デコード→processDecoded）だけで転送を完了させる
+      async function scanLoopTransfer(name, data) {
+        await selectFile(name, data);
+        E('sendModeSel.value="manual"; sendModeSel.onchange();');
+        captured.blob = null;
+        E('startBtn.onclick();'); // マニフェスト表示
+        E('resetReceive(); scanning=true; lastScanAt=0; startScanDrivers();');
+        if (!await waitFor(() => E('!!rcv'))) return { error: 'manifest not received by scan loop' };
+        const total = E('sendSession.total');
+        for (let i = 0; i < total; i++) {
+          E('manualStep(1);');
+          if (!await waitFor(() => E('rcv.got.size') >= i + 1)) return { error: 'chunk ' + i + ' not received by scan loop' };
+        }
+        const out = await receivedBytes();
+        E('stopSend();');
+        return { out, total };
+      }
+
+      // 10. Worker 無し（メインスレッド・フォールバック）: 予備タイマーで駆動
+      {
+        H.jsQR = jsQR;
+        E('decodeWorker=null; decodeBusy=false; decodeSync=true; jsQRfn=__host.jsQR;');
+        const data = randomBytes(1000);
+        const r = await scanLoopTransfer('bg-sync.bin', data);
+        if (r.error) console.log('     ' + r.error);
+        check('bg(sync): completes without requestAnimationFrame', eq(r.out, data));
+        check('bg(sync): fallback timer cleared after completion', E('bgTimer') === null);
+        check('bg: tab title shows completion', String(documentStub.title).includes('受信完了'));
+        check('bg: fullscreen progress bar reaches 100%', byId.pvBarFill.style.width === '100.0%');
+      }
+
+      // 11. Worker 有り: Worker からの tick 通知で駆動（Worker は同等プロトコルの疑似実装）
+      {
+        const ticks = [];
+        class FakeWorker {
+          constructor() { this.onmessage = null; this.timer = null; }
+          postMessage(msg) {
+            if (msg.tick !== undefined) {
+              ticks.push(msg.tick);
+              if (this.timer) { clearInterval(this.timer); this.timer = null; }
+              if (msg.tick > 0) this.timer = setInterval(() => this.onmessage({ data: { tick: 1 } }), msg.tick);
+              return;
+            }
+            const px = new Uint8ClampedArray(msg.buf.slice(0)); // 転送時点の画素を確定
+            setTimeout(() => {
+              const code = jsQR(px, msg.w, msg.h, { inversionAttempts: 'dontInvert' });
+              this.onmessage({ data: { bin: code && code.binaryData && code.binaryData.length ? Uint8Array.from(code.binaryData) : null } });
+            }, 0);
+          }
+          terminate() { if (this.timer) clearInterval(this.timer); }
+        }
+        sandbox.Worker = FakeWorker;
+        E('decodeWorker=null; decodeBusy=false; decodeSync=false; jsQRfn=null; ensureDecoder();');
+        check('bg(worker): worker decoder active', E('!!decodeWorker && !decodeSync'));
+        const data = randomBytes(1000);
+        const r = await scanLoopTransfer('bg-worker.bin', data);
+        if (r.error) console.log('     ' + r.error);
+        check('bg(worker): completes without requestAnimationFrame', eq(r.out, data));
+        check('bg(worker): tick started at scan interval', ticks[0] === 0 && ticks.includes(E('SCAN_INTERVAL_MS')));
+        check('bg(worker): tick stopped after completion', ticks[ticks.length - 1] === 0);
+        check('bg(worker): no fallback timer when worker drives', E('bgTimer') === null);
+        E('decodeWorker.terminate(); decodeWorker=null; decodeBusy=false;');
+        delete sandbox.Worker;
+      }
+
+      // 停止すると タイトルは元に戻る
+      E('resetReceive();');
+      check('bg: tab title reset', documentStub.title === 'QR Transfer');
+    }
+
+    //---- 12. プレビュー拡大: 受信タブ表示中のみレイアウトを広げる ----
+    {
+      E('tabRecv.onclick();');
+      check('preview: not enlarged by default', E('mainEl.classList.contains("pv-big")') === false);
+      E('pvBigBtn.onclick();');
+      check('preview: enlarged on receive tab', E('mainEl.classList.contains("pv-big")') === true);
+      E('tabSend.onclick();');
+      check('preview: send tab keeps normal width', E('mainEl.classList.contains("pv-big")') === false);
+      E('tabRecv.onclick();');
+      check('preview: enlargement restored on receive tab', E('mainEl.classList.contains("pv-big")') === true);
+      check('preview: fullscreen button disabled without camera', E('pvFsBtn.disabled') === true);
+      E('pvBigBtn.onclick(); tabSend.onclick();');
     }
   }
 
