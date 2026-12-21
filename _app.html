@@ -181,10 +181,10 @@
           </select>
           <label>解析解像度</label>
           <select id="scanSizeSel">
-            <option value="native">カメラ解像度のまま</option>
+            <option value="native" selected>カメラ解像度のまま（推奨）</option>
             <option value="720">幅720px相当に縮小</option>
-            <option value="640" selected>幅640px相当に縮小（推奨）</option>
-            <option value="480">幅480px相当に縮小（軽量）</option>
+            <option value="640">幅640px相当に縮小（軽量・低速な端末向け）</option>
+            <option value="480">幅480px相当に縮小（最軽量・小さいQR向け）</option>
           </select>
           <div style="margin-top:12px" class="row">
             <button class="primary" id="camStart">▶ カメラ起動 / 読取開始</button>
