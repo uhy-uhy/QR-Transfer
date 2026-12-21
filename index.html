@@ -3,12 +3,14 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="theme-color" content="#0f1115">
+<meta name="theme-color" content="#1e1e1e">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icon.svg" type="image/svg+xml">
 <title>QR Transfer</title>
 <style>
-  :root { --bg:#0f1115; --panel:#1a1d24; --fg:#e7e9ee; --mut:#9aa0ab; --acc:#4f8cff; --ok:#37c172; --bad:#e0556e; --bd:#2a2e38; }
+  /* VS Code (Dark+) に寄せた配色。--gauge は進捗ゲージ、--ok は成功メッセージの文字色 */
+  :root { --bg:#1e1e1e; --panel:#252526; --fg:#cccccc; --mut:#9d9d9d; --acc:#0e639c; --gauge:#007acc; --ok:#89d185; --bad:#f48771; --bd:#3c3c3c;
+    color-scheme:dark; accent-color:var(--gauge); } /* select / スライダー / ファイル選択など標準部品も暗色で描画 */
   * { box-sizing:border-box; }
   body { margin:0; font-family:system-ui,"Segoe UI","Hiragino Sans","Noto Sans JP",sans-serif; background:var(--bg); color:var(--fg); }
   header { padding:14px 18px; border-bottom:1px solid var(--bd); display:flex; align-items:center; gap:14px; flex-wrap:wrap; }
@@ -52,21 +54,21 @@
   #videoWrap.fs-active.pv-ui-show .pvui { display:block; }
   #videoWrap.fs-active:not(.pv-ui-show) { cursor:none; }
   .pvbar { position:absolute; left:0; right:0; bottom:0; height:4px; background:rgba(255,255,255,.18); pointer-events:none; }
-  .pvbar > div { height:100%; width:0; background:var(--ok); }
+  .pvbar > div { height:100%; width:0; background:var(--gauge); }
   .pvlabel { position:absolute; left:10px; top:10px; background:rgba(0,0,0,.65); color:#fff; font-size:14px; padding:6px 12px; border-radius:8px; pointer-events:none; }
   .stat { font-variant-numeric:tabular-nums; font-size:14px; color:var(--mut); }
   .stat b { color:var(--fg); }
   .grid { display:grid; gap:2px; margin-top:10px; }
-  .cell { width:100%; aspect-ratio:1; background:#3a3f4b; border:0; padding:0; border-radius:1px; display:block; }
-  .cell.got { background:var(--ok); }
-  .cell.current { background:var(--ok); outline:2px solid #dfffe9; outline-offset:1px; }
+  .cell { width:100%; aspect-ratio:1; background:var(--bd); border:0; padding:0; border-radius:1px; display:block; }
+  .cell.got { background:var(--gauge); }
+  .cell.current { background:var(--gauge); outline:2px solid #9cdcfe; outline-offset:1px; }
   .cell.clickable { cursor:pointer; }
   .cell.clickable:hover { filter:brightness(1.25); }
   .hint { font-size:12px; color:var(--mut); line-height:1.6; }
   .hidden { display:none !important; }
-  .badge { display:inline-block; padding:2px 8px; border-radius:6px; font-size:12px; background:#2a2e38; }
+  .badge { display:inline-block; padding:2px 8px; border-radius:6px; font-size:12px; background:var(--bd); }
   .ok { color:var(--ok); } .bad { color:var(--bad); }
-  a.dl { display:inline-block; margin-top:10px; background:var(--ok); color:#03240f; padding:10px 18px; border-radius:8px; text-decoration:none; font-weight:600; }
+  a.dl { display:inline-block; margin-top:10px; background:var(--acc); color:#fff; padding:10px 18px; border-radius:8px; text-decoration:none; font-weight:600; }
   .val { display:inline-block; min-width:42px; text-align:right; color:var(--fg); }
   @media (max-width: 640px) {
     header { padding:10px 12px; gap:10px; }
@@ -157,7 +159,7 @@
             <button class="fsui fsexit" id="fsExit" type="button">✕ 閉じる (Esc)</button>
           </div>
           <div class="hint" id="frameLabel" style="text-align:center"></div>
-          <label>送信チャンク位置（緑=現在表示中 / クリックで表示）</label>
+          <label>送信チャンク位置（青=現在表示中 / クリックで表示）</label>
           <div id="sendGrid" class="grid"></div>
           <div id="sendGridMeta" class="hint" style="margin-top:10px"></div>
         </div>
@@ -203,7 +205,7 @@
           <div id="dlArea"></div>
         </div>
         <div class="col">
-          <label>受信進捗（緑=受信済み）</label>
+          <label>受信進捗（青=受信済み）</label>
           <div id="grid" class="grid"></div>
           <div id="recvMeta" class="hint" style="margin-top:10px"></div>
           <div id="missingWrap" class="hint" style="margin-top:6px"></div>
