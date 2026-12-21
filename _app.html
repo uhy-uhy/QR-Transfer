@@ -36,7 +36,24 @@
   #qrWrap.fs-active .fsui { display:block; }
   .fslabel { position:absolute; left:0; right:0; bottom:12px; text-align:center; color:#333; font-size:14px; pointer-events:none; }
   .fsexit { position:absolute; top:10px; right:10px; background:#eee; color:#333; border:1px solid #ccc; border-radius:8px; padding:8px 14px; cursor:pointer; font-size:14px; }
-  video { width:100%; max-width:480px; border-radius:8px; background:#000; }
+  .videowrap { position:relative; margin-top:12px; }
+  video { display:block; width:100%; max-width:480px; border-radius:8px; background:#000; }
+  /* プレビュー拡大: 受信ビューを画面幅いっぱいに使い、映像を大きく表示する（HDMIキャプチャ向け） */
+  main.pv-big { max-width:none; }
+  main.pv-big #recvView .col:first-child { flex-basis:100%; }
+  main.pv-big #videoWrap.live:not(.fs-active) video { max-width:none; max-height:calc(100vh - 16px); object-fit:contain; }
+  main.pv-big #grid { max-width:480px; }
+  /* プレビュー全画面 */
+  #videoWrap:fullscreen { background:#000; }
+  #videoWrap.pseudo-full { position:fixed; inset:0; z-index:50; background:#000; margin:0; }
+  #videoWrap.fs-active video { width:100%; height:100%; max-width:none; max-height:none; object-fit:contain; border-radius:0; }
+  #videoWrap .pvui, #videoWrap .pvbar { display:none; }
+  #videoWrap.fs-active .pvbar { display:block; }
+  #videoWrap.fs-active.pv-ui-show .pvui { display:block; }
+  #videoWrap.fs-active:not(.pv-ui-show) { cursor:none; }
+  .pvbar { position:absolute; left:0; right:0; bottom:0; height:4px; background:rgba(255,255,255,.18); pointer-events:none; }
+  .pvbar > div { height:100%; width:0; background:var(--ok); }
+  .pvlabel { position:absolute; left:10px; top:10px; background:rgba(0,0,0,.65); color:#fff; font-size:14px; padding:6px 12px; border-radius:8px; pointer-events:none; }
   .stat { font-variant-numeric:tabular-nums; font-size:14px; color:var(--mut); }
   .stat b { color:var(--fg); }
   .grid { display:grid; gap:2px; margin-top:10px; }
@@ -73,7 +90,7 @@
     <button class="tab" id="tabRecv">受信（カメラ読取）</button>
   </div>
 </header>
-<main>
+<main id="mainEl">
 
   <!-- ===================== SEND ===================== -->
   <section id="sendView">
@@ -174,7 +191,16 @@
             <button class="primary" id="camStart">▶ カメラ起動 / 読取開始</button>
             <button class="ghost hidden" id="camStop">■ 停止</button>
           </div>
-          <video id="video" playsinline muted></video>
+          <div style="margin-top:10px" class="row">
+            <button class="ghost" id="pvBigBtn" type="button">⤢ プレビュー拡大</button>
+            <button class="ghost" id="pvFsBtn" type="button" disabled>⛶ プレビュー全画面</button>
+          </div>
+          <div class="videowrap" id="videoWrap">
+            <video id="video" playsinline muted></video>
+            <div class="pvbar"><div id="pvBarFill"></div></div>
+            <div class="pvui pvlabel" id="pvLabel"></div>
+            <button class="pvui fsexit" id="pvExit" type="button">✕ 閉じる (Esc)</button>
+          </div>
           <div id="recvStat" class="stat" style="margin-top:10px">マニフェスト待機中…</div>
           <div id="scanStat" class="hint" style="margin-top:6px"></div>
           <div id="dlArea"></div>
@@ -189,6 +215,8 @@
       <p class="hint">カメラ利用には secure context（https:// または localhost）が必要です。PCで <code>file://</code> から開いてカメラが起動しない場合は <code>python -m http.server</code> を実行し <code>http://localhost:8000/qr-transfer.html</code> を開いてください。スマホ（Android / iPhone）の場合は、PCで <code>python serve_https.py</code> を実行し、スマホのブラウザで <code>https://PCのIPアドレス:8443</code> を開いてください（初回は自己署名証明書の警告を「詳細設定」から承認）。</p>
       <p class="hint">「未受信」に表示された番号を送信側に伝え、送信側で数字キー+Enter（またはグリッドのセルをクリック）するとそのチャンクだけを表示できます。自動モードの場合はコード化フレームを拾い続けるだけで自動的に補完されます。</p>
       <p class="hint">HDMIキャプチャデバイス（GV-HUVC/S 等）で送信側画面を取り込む場合は、カメラ一覧からキャプチャデバイスを選び、要求解像度を「1920×1080」にしてください（大きいQRの読取に必要）。カメラ選択と要求解像度は保存され、次回から自動で選ばれます。</p>
+      <p class="hint">プレビューで送信側の画面を見ながら操作する場合は「プレビュー拡大」（ページ幅いっぱいに表示）または「プレビュー全画面」（F キー / プレビューをダブルクリック）を使ってください。全画面中は下端の細いバーが受信進捗を示し、マウスを動かすと進捗と閉じるボタンが数秒表示されます。</p>
+      <p class="hint">読取は、このタブを裏に回しても（別タブ・別ウィンドウでの作業中や最小化中も）継続します。進捗はタブのタイトルに表示され、完了するとファイルが自動で保存されます。</p>
     </div>
   </section>
 
@@ -208,7 +236,7 @@ const TYPE_MANIFEST = 0, TYPE_DATA = 1, TYPE_FOUNTAIN = 2;
 
 // アプリバージョン。メジャー番号＝プロトコル世代（v1='QT', v2='QU'）。
 // メジャーが異なるビルド間に互換性はない。送受信両側で同じメジャーを使うこと。
-const APP_VERSION = '2.1.0';
+const APP_VERSION = '2.2.0';
 document.getElementById('verBadge').textContent = 'v' + APP_VERSION;
 
 // Protocol limits (送受信共通)
@@ -391,8 +419,8 @@ function drawQRModel(qr, canvas, margin){
 //==================== tabs ====================
 const tabSend=document.getElementById('tabSend'), tabRecv=document.getElementById('tabRecv');
 const sendView=document.getElementById('sendView'), recvView=document.getElementById('recvView');
-tabSend.onclick=function(){ tabSend.classList.add('active'); tabRecv.classList.remove('active'); sendView.classList.remove('hidden'); recvView.classList.add('hidden'); stopRecv(); };
-tabRecv.onclick=function(){ tabRecv.classList.add('active'); tabSend.classList.remove('active'); recvView.classList.remove('hidden'); sendView.classList.add('hidden'); stopSend(); exitFullscreen(); initCameras(); };
+tabSend.onclick=function(){ tabSend.classList.add('active'); tabRecv.classList.remove('active'); sendView.classList.remove('hidden'); recvView.classList.add('hidden'); stopRecv(); syncPreviewLayout(); };
+tabRecv.onclick=function(){ tabRecv.classList.add('active'); tabSend.classList.remove('active'); recvView.classList.remove('hidden'); sendView.classList.add('hidden'); stopSend(); exitFullscreen(); syncPreviewLayout(); initCameras(); };
 
 //======================================================
 // SENDER
@@ -1007,6 +1035,83 @@ function savePref(key, val){ try{ window.localStorage.setItem(key, val); }catch(
 capResSel.onchange=function(){ savePref(PREF_CAPRES, capResSel.value); };
 camSel.onchange=function(){ savePref(PREF_CAM, camSel.value); };
 
+//---------- プレビュー拡大 / 全画面 ----------
+// HDMIキャプチャ経由では受信側のプレビューで送信側PCの画面を見ながら操作するため、
+// プレビューをページ幅いっぱい（拡大）または全画面で表示できるようにする。
+const mainEl=document.getElementById('mainEl'), videoWrap=document.getElementById('videoWrap');
+const pvBigBtn=document.getElementById('pvBigBtn'), pvFsBtn=document.getElementById('pvFsBtn');
+const pvExit=document.getElementById('pvExit'), pvLabel=document.getElementById('pvLabel'), pvBarFill=document.getElementById('pvBarFill');
+const PREF_PVBIG='qrt.pvBig';
+let pvBig = loadPref(PREF_PVBIG)==='1';
+let pvUiTimer=null;
+
+function syncPreviewLayout(){
+  // 拡大レイアウトは受信タブ表示中のみ適用（送信タブの幅は変えない）
+  mainEl.classList.toggle('pv-big', pvBig && !recvView.classList.contains('hidden'));
+  pvBigBtn.textContent = pvBig ? '⤡ プレビュー縮小' : '⤢ プレビュー拡大';
+}
+pvBigBtn.onclick=function(){
+  pvBig=!pvBig;
+  savePref(PREF_PVBIG, pvBig ? '1' : '0');
+  syncPreviewLayout();
+};
+
+function isPreviewFs(){
+  return document.fullscreenElement===videoWrap || videoWrap.classList.contains('pseudo-full');
+}
+// 全画面中の操作UI（進捗ラベル・閉じるボタン）は、受信側のマウスを動かしたときだけ
+// 数秒表示する。送信側画面の閲覧を邪魔しないよう、普段は下端の細い進捗バーだけを出す。
+function flashPreviewUI(){
+  if(!isPreviewFs()) return;
+  videoWrap.classList.add('pv-ui-show');
+  if(pvUiTimer) clearTimeout(pvUiTimer);
+  pvUiTimer=setTimeout(function(){ pvUiTimer=null; videoWrap.classList.remove('pv-ui-show'); }, 2500);
+}
+function syncPreviewFsUI(){
+  const on=isPreviewFs();
+  videoWrap.classList.toggle('fs-active', on);
+  if(on){
+    flashPreviewUI();
+  } else {
+    if(pvUiTimer){ clearTimeout(pvUiTimer); pvUiTimer=null; }
+    videoWrap.classList.remove('pv-ui-show');
+  }
+}
+function enterPreviewFs(){
+  if(videoWrap.requestFullscreen){
+    // iOS Safari 等 requestFullscreen が使えない環境は固定配置のオーバーレイで代替
+    videoWrap.requestFullscreen().catch(function(){ videoWrap.classList.add('pseudo-full'); syncPreviewFsUI(); });
+  } else {
+    videoWrap.classList.add('pseudo-full'); syncPreviewFsUI();
+  }
+}
+function exitPreviewFs(){
+  if(document.fullscreenElement===videoWrap && document.exitFullscreen){
+    document.exitFullscreen().catch(function(){});
+  }
+  videoWrap.classList.remove('pseudo-full');
+  syncPreviewFsUI();
+}
+function togglePreviewFs(){
+  if(isPreviewFs()) exitPreviewFs();
+  else if(!pvFsBtn.disabled) enterPreviewFs();
+}
+document.addEventListener('fullscreenchange', syncPreviewFsUI);
+pvFsBtn.onclick=togglePreviewFs;
+pvExit.onclick=function(e){ e.stopPropagation(); exitPreviewFs(); };
+videoWrap.addEventListener('mousemove', flashPreviewUI);
+videoWrap.addEventListener('touchstart', flashPreviewUI);
+videoWrap.addEventListener('dblclick', togglePreviewFs);
+// 受信タブのキー操作: F でプレビュー全画面切替、Esc で疑似全画面の解除
+window.addEventListener('keydown', function(e){
+  if(recvView.classList.contains('hidden')) return;
+  const tag=e.target && e.target.tagName;
+  if(tag==='INPUT' || tag==='SELECT' || tag==='TEXTAREA') return;
+  if(e.key==='f' || e.key==='F'){ e.preventDefault(); togglePreviewFs(); }
+  else if(e.key==='Escape' && isPreviewFs()){ exitPreviewFs(); }
+});
+syncPreviewLayout();
+
 let stream=null, scanning=false, rafId=null;
 let rcv=null;
 let downloadUrl=null;
@@ -1028,19 +1133,26 @@ function ensureDecoder(){
   if(decodeWorker || decodeSync) return;
   const src=document.getElementById('jsqrlib').textContent;
   try{
-    const glue='\nself.onmessage=function(e){var d=e.data;' +
+    // {tick:ms} はスキャン周期の通知タイマー制御（ms=0で停止）。Worker のタイマーは
+    // タブが裏に回っても間引かれないため、これを読取ループの駆動源にする。
+    const glue='\nvar tk=null;self.onmessage=function(e){var d=e.data;' +
+      'if(d.tick!==undefined){if(tk){clearInterval(tk);tk=null;}' +
+      'if(d.tick>0)tk=setInterval(function(){self.postMessage({tick:1});},d.tick);return;}' +
       'var r=jsQR(new Uint8ClampedArray(d.buf), d.w, d.h, {inversionAttempts:"dontInvert"});' +
       'self.postMessage(r && r.binaryData && r.binaryData.length ? {bin:Uint8Array.from(r.binaryData)} : {bin:null});};';
     const url=URL.createObjectURL(new Blob([src, glue], {type:'text/javascript'}));
     decodeWorker=new Worker(url);
     decodeWorker.onmessage=function(ev){
+      if(ev.data && ev.data.tick){ scanTick(performance.now()); return; }
       decodeBusy=false;
       if(ev.data && ev.data.bin) processDecoded(ev.data.bin);
+      scanTick(performance.now()); // デコード完了後、次のフレームをすぐ取り込む
     };
     decodeWorker.onerror=function(){
       try{ decodeWorker.terminate(); }catch(_){ }
       decodeWorker=null; decodeBusy=false;
       setupSyncDecode(src);
+      if(scanning) startScanDrivers(); // 駆動源をメインスレッドのタイマーへ切替
     };
   }catch(e){
     setupSyncDecode(src);
@@ -1118,7 +1230,9 @@ camStart.onclick=async function(){
     acquireWakeLock();
     lastScanAt=0;
     resetReceive();
-    rafId=requestAnimationFrame(loopScan);
+    videoWrap.classList.add('live');
+    pvFsBtn.disabled=false;
+    startScanDrivers();
     recvStat.textContent='読取中… マニフェスト待機中';
   }catch(e){
     recvStat.replaceChildren();
@@ -1138,12 +1252,26 @@ camStart.onclick=async function(){
 };
 camStop.onclick=stopRecv;
 function stopRecv(){
-  scanning=false; if(rafId){ cancelAnimationFrame(rafId); rafId=null; }
+  scanning=false; stopScanDrivers();
   if(!sendActive) releaseWakeLock();
   if(stream){ stream.getTracks().forEach(function(t){ t.stop(); }); stream=null; }
   camStart.classList.remove('hidden'); camStop.classList.add('hidden');
   scanSizeSel.disabled=false;
   capResSel.disabled=false;
+  videoWrap.classList.remove('live');
+  pvFsBtn.disabled=true;
+  exitPreviewFs();
+  setTitleStatus('');
+}
+
+// 裏で受信している間も進捗が分かるよう、タブのタイトルに状態を出す
+function setTitleStatus(text){
+  document.title = text ? text + ' – QR Transfer' : 'QR Transfer';
+}
+// 全画面プレビュー上の進捗表示（ラベルと下端の細いバー）
+function setPreviewProgress(text, ratio){
+  pvLabel.textContent=text;
+  pvBarFill.style.width=(Math.max(0, Math.min(1, ratio))*100).toFixed(1) + '%';
 }
 
 function resetReceive(){
@@ -1153,6 +1281,8 @@ function resetReceive(){
   clearDownload();
   recvMeta.textContent='';
   missingWrap.textContent='';
+  setTitleStatus('');
+  setPreviewProgress('マニフェスト待機中…', 0);
   resetScanStats();
 }
 
@@ -1376,6 +1506,9 @@ function updateRecvStat(){
     Object.assign(document.createElement('b'), {textContent: String(rcv.total)}),
     document.createTextNode(' チャンク（' + Math.floor(n/rcv.total*100) + '%）')
   );
+  const pct=Math.floor(n/rcv.total*100);
+  setTitleStatus(pct + '% 受信中'); // 完了時は finalize が検証後に「受信完了 / 受信失敗」で上書きする
+  setPreviewProgress('受信 ' + n + ' / ' + rcv.total + '（' + pct + '%）', n/rcv.total);
   updateMissing();
 }
 
@@ -1394,7 +1527,7 @@ function updateMissing(){
 }
 
 async function finalize(){
-  scanning=false; if(rafId){ cancelAnimationFrame(rafId); rafId=null; }
+  scanning=false; stopScanDrivers();
   recvStat.textContent='全チャンク受信。検証中…';
   const raw=new Uint8Array(rcv.total*rcv.chunkSize);
   for(let i=0;i<rcv.total;i++) raw.set(rcv.chunks[i], i*rcv.chunkSize);
@@ -1420,6 +1553,7 @@ async function finalize(){
     span.textContent = '⚠ ' + (err || '完了したが検証に失敗しました。') + ' ファイルは保存されません。送信側を再表示し、必要に応じてチャンクサイズを調整して再送してください。';
     recvStat.replaceChildren(span);
     stopRecv();
+    setTitleStatus('⚠ 受信失敗');
     return;
   }
 
@@ -1435,6 +1569,7 @@ async function finalize(){
 
   link.click();
   stopRecv();
+  setTitleStatus('✔ 受信完了');
 }
 
 function processDecoded(bin){
@@ -1460,7 +1595,32 @@ let lastScanAt=0;
 const SCAN_INTERVAL_MS=33;      // Worker使用時（デコードはWorkerで並行、取り込みのみの間隔）
 const SCAN_INTERVAL_SYNC_MS=70; // メインスレッド・フォールバック時
 
+//---------- 読取ループの駆動 ----------
+// requestAnimationFrame はタブが裏に回る（別タブ・最小化・他ウィンドウに完全に隠れる）と
+// 停止し、メインスレッドのタイマーも1秒以下に間引かれる。Worker のタイマーは間引かれない
+// ため、Worker からの tick 通知でも scanTick を呼び、裏でも読取を継続する。
+// 表示中は従来どおり rAF も併用する（scanTick 側の周期ゲートで二重実行にはならない）。
+const SCAN_BG_FALLBACK_MS=200;  // Worker が使えない環境の予備タイマー（裏では間引かれるが止まらない）
+let bgTimer=null;
+function startScanDrivers(){
+  stopScanDrivers();
+  rafId=requestAnimationFrame(loopScan);
+  if(decodeWorker) decodeWorker.postMessage({tick:SCAN_INTERVAL_MS});
+  else bgTimer=setInterval(function(){ scanTick(performance.now()); }, SCAN_BG_FALLBACK_MS);
+}
+function stopScanDrivers(){
+  if(rafId){ cancelAnimationFrame(rafId); rafId=null; }
+  if(bgTimer){ clearInterval(bgTimer); bgTimer=null; }
+  if(decodeWorker) decodeWorker.postMessage({tick:0});
+}
+
 function loopScan(timestamp){
+  if(!scanning) return;
+  scanTick(timestamp);
+  rafId=requestAnimationFrame(loopScan);
+}
+
+function scanTick(timestamp){
   if(!scanning) return;
   const interval = decodeSync ? SCAN_INTERVAL_SYNC_MS : SCAN_INTERVAL_MS;
   if(timestamp - lastScanAt >= interval && video.readyState===video.HAVE_ENOUGH_DATA && !decodeBusy){
@@ -1493,7 +1653,6 @@ function loopScan(timestamp){
       updateScanStat();
     }
   }
-  rafId=requestAnimationFrame(loopScan);
 }
 
 //==================== offline support ====================
