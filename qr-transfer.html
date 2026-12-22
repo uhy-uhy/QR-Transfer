@@ -11187,7 +11187,8 @@ const qrCanvas=document.getElementById('qrCanvas'), frameLabel=document.getEleme
 const qrWrap=document.getElementById('qrWrap'), fsLabel=document.getElementById('fsLabel'), fsExit=document.getElementById('fsExit');
 const sendGrid=document.getElementById('sendGrid'), sendGridMeta=document.getElementById('sendGridMeta');
 
-let fileBytes=null, fileName="", fileHashHex="", fileId=0;
+let fileBytes=null, fileName="", fileHashHex="";
+let fileIds=new Map();          // 選択中ファイルのファイルID（チャンクサイズ → ID）
 let sendBytes=null, sendFlags=0; // 実際に転送するバイト列（圧縮が効く場合は圧縮後）
 let fileLoadToken=0;            // ファイル選択の世代。古い非同期読込の結果を破棄するために使う
 let sendTimer=null;
@@ -11239,8 +11240,10 @@ function updateModeUI(){
 sendModeSel.onchange=function(){
   updateModeUI();
   if(!sendSession) return;
+  sendModeSel.blur(); // フォーカスが残ると矢印キー / Space が select の操作になり、キー操作が効かない
   sendSession.mode=sendModeSel.value;
   if(sendActive && sendSession.mode==='auto'){
+    // 送信中に自動へ切り替えた場合は、中断した位置（一巡目の続き / コード化フレーム）から再開する
     if(!sendSession.currentAuto) nextAutoFrame();
     renderSendCurrent();
     scheduleAutoSend();
@@ -11272,7 +11275,7 @@ function showFileMeta(name, size, hashHex, sentSize, compressed){
 
 // 選択中ファイルの送信状態を破棄し、表示開始を無効にする
 function resetFileState(){
-  fileBytes=null; fileName=''; fileHashHex=''; fileId=0;
+  fileBytes=null; fileName=''; fileHashHex=''; fileIds=new Map();
   sendBytes=null; sendFlags=0;
   startBtn.disabled=true;
 }
@@ -11310,12 +11313,25 @@ fileInput.onchange=async function(){
   fileBytes=loaded.bytes;
   fileName=f.name;
   fileHashHex=loaded.hashHex;
-  fileId=createFileId();
   sendBytes=loaded.sendBytes;
   sendFlags=loaded.flags;
   showFileMeta(fileName, fileBytes.length, fileHashHex, sendBytes.length, !!(sendFlags & FLAG_DEFLATE));
   startBtn.disabled=false;
 };
+
+// ファイルIDは「ファイル＋チャンクサイズ」ごとに発行する。
+// チャンクサイズを変えるとマニフェストの内容（総チャンク数）が変わるため、同じIDを
+// 使い回すと受信側が「同一IDで異なるマニフェスト」として受信を中断してしまう。
+// 同じ設定で再開始した場合は同じIDを返すので、受信側は受信済みチャンクを保ったまま続きを受け取れる。
+function fileIdFor(chunkSize){
+  let id=fileIds.get(chunkSize);
+  if(id===undefined){
+    const used=new Set(fileIds.values());
+    do { id=createFileId(); } while(used.has(id));
+    fileIds.set(chunkSize, id);
+  }
+  return id;
+}
 
 function buildFrames(){
   const chunkSize=parseInt(chunkRange.value,10);
@@ -11323,6 +11339,7 @@ function buildFrames(){
   if(total > MAX_CHUNKS){
     throw new Error('チャンク数が上限（' + MAX_CHUNKS + '）を超えています。チャンクサイズを大きくするか、ファイルサイズを小さくしてください。');
   }
+  const fileId=fileIdFor(chunkSize);
   const frames=[];
   const nameBytes=encodeFileNameWithinLimit(fileName);
   const hashBytes=hexToBytes(fileHashHex);
@@ -11335,7 +11352,7 @@ function buildFrames(){
     fr.set(head,0); fr.set(slice,head.length);
     frames.push(fr);
   }
-  return {manifest, frames, total, chunkSize};
+  return {fileId, manifest, frames, total, chunkSize};
 }
 
 function clearSendGrid(){
@@ -11349,6 +11366,9 @@ function clearSendGrid(){
   setManualControlsEnabled(false);
 }
 
+// 表示モードだけは送信中も切り替えられるようにしておく。自動送出中に手動操作
+// （矢印キー・セルのクリック・全画面中のタップ）が入ると手動へ切り替わるため、
+// ここを無効にすると自動へ戻す手段が「停止→開始（一巡目からやり直し）」しかなくなる
 function setSendSettingsDisabled(disabled){
   fileInput.disabled=disabled;
   presetSel.disabled=disabled;
@@ -11356,7 +11376,6 @@ function setSendSettingsDisabled(disabled){
   intvRange.disabled=disabled;
   eclSel.disabled=disabled;
   repeatRange.disabled=disabled;
-  sendModeSel.disabled=disabled;
 }
 
 function setManualControlsEnabled(enabled){
@@ -11392,7 +11411,7 @@ function updateSendGridCurrent(idx){
 function createSendSession(){
   const framesData=buildFrames();
   sendSession={
-    fileId:fileId,
+    fileId:framesData.fileId,
     manifest:framesData.manifest,
     frames:framesData.frames,
     total:framesData.total,
@@ -11667,7 +11686,9 @@ window.addEventListener('keydown', function(e){
   if(!sendKeysActive()) return;
   const tag=e.target && e.target.tagName;
   if(tag==='INPUT' || tag==='SELECT' || tag==='TEXTAREA') return;
-  if(tag==='BUTTON' && (e.key===' ' || e.key==='Enter')) return; // フォーカス中ボタンの標準動作を優先
+  // キーボードでフォーカスしたボタンは標準動作（押下）を優先する。
+  // ただし番号入力中の Enter はジャンプの確定として扱う
+  if(tag==='BUTTON' && (e.key===' ' || (e.key==='Enter' && !jumpBuffer))) return;
   switch(e.key){
     case 'ArrowRight':
       e.preventDefault(); manualStep(1); break;
@@ -11700,6 +11721,14 @@ window.addEventListener('keydown', function(e){
         e.preventDefault(); pushJumpDigit(e.key);
       }
   }
+});
+// マウス / タッチで押したボタンにフォーカスが残ると、直後の Space / Enter が
+// 「そのボタンをもう一度押す」動作になり、上のキー操作が効かなくなる。
+// ポインタ操作のクリックに限りフォーカスを外す（キーボードで押した場合は detail が 0）
+document.addEventListener('click', function(e){
+  if(!e.detail) return;
+  const btn=e.target && e.target.closest ? e.target.closest('button') : null;
+  if(btn) btn.blur();
 });
 window.addEventListener('keyup', function(e){ if(e.key===' ') stopHold(); });
 window.addEventListener('blur', stopHold);

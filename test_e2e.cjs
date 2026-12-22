@@ -297,6 +297,53 @@ async function run() {
   }
 
   if (!coreOnly) {
+    //---- 5b. 再開始: 同じ設定なら受信済みを保って継続、チャンクサイズを変えたら新しい転送として受け直す ----
+    {
+      const data = randomBytes(1600); // 400B x 4
+      await selectFile('rechunk.bin', data);
+      E('sendModeSel.value="manual"; sendModeSel.onchange();');
+      beginReceive();
+      E('startBtn.onclick();');
+      feed(decodeCurrentQR());                       // マニフェスト
+      E('manualStep(1);'); feed(decodeCurrentQR());  // チャンク1
+      const id400 = E('sendSession.fileId');
+      E('stopSend(); startBtn.onclick();');          // 同じ設定のまま再開始
+      feed(decodeCurrentQR());
+      check('restart: same settings keep the file ID', E('sendSession.fileId') === id400);
+      check('restart: receiver keeps received chunks', E('scanning') === true && E('rcv.got.size') === 1);
+      E('stopSend();');
+      E('chunkRange.value="200"; chunkRange.oninput(); startBtn.onclick();'); // 200B x 8 で再開始
+      check('rechunk: new chunk size gets a new file ID', E('sendSession.fileId') !== id400);
+      feed(decodeCurrentQR());
+      check('rechunk: receiver is not aborted', E('scanning') === true && !String(E('recvStat.textContent')).includes('異常'));
+      check('rechunk: receiver restarted with the new manifest', E('rcv.total') === 8 && E('rcv.got.size') === 0);
+      for (let i = 0; i < 8; i++) { E('manualStep(1);'); feed(decodeCurrentQR()); }
+      check('rechunk: file restored after restart', eq(await receivedBytes(), data));
+      E('stopSend();');
+      E('chunkRange.value="400"; chunkRange.oninput();');
+    }
+
+    //---- 5c. 自動送出中に手動操作が入っても、表示モードを自動に戻せば続きから再開できる ----
+    {
+      const data = randomBytes(4000); // 400B x 10
+      await selectFile('resume.bin', data);
+      E('sendModeSel.value="auto"; sendModeSel.onchange(); startBtn.onclick();');
+      E('if(sendTimer){clearTimeout(sendTimer); sendTimer=null;}');
+      for (let i = 0; i < 4; i++) E('nextAutoFrame(); renderSendCurrent();');
+      const pos = E('sendSession.dataPassPos'), count = E('sendSession.autoFrameCount');
+      check('resume: mode select stays enabled while sending', E('sendModeSel.disabled') !== true);
+      E('manualStep(1);'); // 誤操作を想定 → 手動へ切り替わる
+      check('resume: manual operation switches to manual', E('sendSession.mode') === 'manual' && E('sendModeSel.value') === 'manual');
+      E('sendModeSel.value="auto"; sendModeSel.onchange();');
+      check('resume: auto sending is rescheduled', E('sendSession.mode') === 'auto' && E('sendTimer') !== null);
+      E('if(sendTimer){clearTimeout(sendTimer); sendTimer=null;}');
+      check('resume: continues from the interrupted position', E('sendSession.dataPassPos') === pos && E('sendSession.autoFrameCount') === count);
+      H.tmp = decodeCurrentQR();
+      check('resume: interrupted auto frame is shown again', E('(function(){ var exp=sendSession.currentAuto.payload, got=__host.tmp; if(!got || got.length!==exp.length) return false; for(var i=0;i<exp.length;i++) if(got[i]!==exp[i]) return false; return true; })()') === true);
+      E('stopSend();');
+      E('sendModeSel.value="manual"; sendModeSel.onchange();');
+    }
+
     //---- 6. ファイル選択レース: Aの読込中にBを選択 → Bだけが送信対象 ----
     {
       let resolveA;
